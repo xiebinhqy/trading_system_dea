@@ -1,0 +1,142 @@
+# ==============================================
+# 加密笔记后端 wrangler 完整配置
+# 三环境完全隔离：生产环境(线上) + 测试环境(线上) + 本地环境(本地)
+# 版本：v2.1.2 - 适配新版 encrypted-notes-v2 框架架构
+# 兼容：Wrangler 4.92.0
+# ==============================================
+name = "encrypted-notes-backend"
+main = "src/index.js"
+compatibility_date = "2024-04-01"
+compatibility_flags = ["nodejs_compat"]
+
+# ==============================================
+# 静态资源服务配置（经典版前端）
+# http://localhost:8787/          -> frontend/classic/index.html
+# http://localhost:8787/css/*     -> frontend/classic/css/*
+# http://localhost:8787/js/*      -> frontend/classic/js/*
+# http://localhost:8787/assets/*  -> frontend/classic/assets/*
+# http://localhost:8787/api/*     -> Worker 后端处理
+# ==============================================
+[assets]
+directory = "../frontend/classic"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+not_found_handling = "single-page-application"
+
+# ==============================================
+# 本地开发配置（固定端口8787）
+# ==============================================
+[dev]
+port = 8787
+local_protocol = "http"
+
+# ==============================================
+# 全局变量配置（所有环境共享的默认值）
+# ==============================================
+[vars]
+ENVIRONMENT = "development"
+ALLOW_PUBLIC_REGISTRATION = "true"
+PBKDF2_ITERATIONS = "100000"
+ADMIN_EMAIL = "deattorxb@gmail.com"
+
+# ==============================================
+# 本地环境 - D1 数据库绑定（用于本地 wrangler dev）
+# ==============================================
+[[d1_databases]]
+binding = "DB"
+database_name = "staging-notes-db"
+database_id = "815c893f-b1b3-4f05-b737-c544becdaa0f"
+
+[[d1_databases]]
+binding = "BACKUP_DB"
+database_name = "staging-notes-backup"
+database_id = "461970e4-1ff6-4ab9-804e-6a9d5b07f958"
+
+# ==============================================
+# 本地环境 - KV 命名空间绑定
+# ==============================================
+[[kv_namespaces]]
+binding = "LOGIN_RATE_LIMIT"
+id = "752f93008c2e4fdeb17fa8456f6fdad8"
+
+[[kv_namespaces]]
+binding = "NOTE_HISTORY"
+id = "db4e2eded4084eafa2b7b59e1ca39fe1"
+
+[[kv_namespaces]]
+binding = "NOTES_BACKUP"
+id = "c4cf44f2a5d547f68df71ab772995635"
+
+# ==============================================
+# 测试环境（staging）
+# ==============================================
+[env.staging]
+name = "notes-api-staging"
+
+[env.staging.vars]
+ENVIRONMENT = "staging"
+ADMIN_EMAIL = "deattorxb@gmail.com"
+ALLOW_PUBLIC_REGISTRATION = "true"
+JWT_SECRET = "df4bbaee49566ddb81ed8863564afef04b2fc9ab4c5e18adce1e02445c6bce55f7f05ef31e62c89ee55ad37f18f9e0f2eb4e71e8b2a02efc68614eb33a939c78"
+PBKDF2_ITERATIONS = "100000"
+TURNSTILE_SECRET_KEY = "0x4AAAAAAADG-mG-YfUq8IAKOff7V3YmJAY"
+FRONTEND_DOMAIN = "https://notestest.dee.us.kg"
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "staging-notes-db"
+database_id = "815c893f-b1b3-4f05-b737-c544becdaa0f"
+
+[[env.staging.d1_databases]]
+binding = "BACKUP_DB"
+database_name = "staging-notes-backup"
+database_id = "461970e4-1ff6-4ab9-804e-6a9d5b07f958"
+
+[[env.staging.kv_namespaces]]
+binding = "LOGIN_RATE_LIMIT"
+id = "752f93008c2e4fdeb17fa8456f6fdad8"
+
+[[env.staging.kv_namespaces]]
+binding = "NOTE_HISTORY"
+id = "db4e2eded4084eafa2b7b59e1ca39fe1"
+
+[[env.staging.kv_namespaces]]
+binding = "NOTES_BACKUP"
+id = "c4cf44f2a5d547f68df71ab772995635"
+
+# ==============================================
+# 生产环境（production）
+# ==============================================
+[env.production]
+name = "encrypted-notes-production-backend"
+
+[env.production.vars]
+ENVIRONMENT = "production"
+ADMIN_EMAIL = "deattorxb@gmail.com"
+ALLOW_PUBLIC_REGISTRATION = "true"
+JWT_SECRET = "df4bbaee49566ddb81ed8863564afef04b2fc9ab4c5e18adce1e02445c6bce55f7f05ef31e62c89ee55ad37f18f9e0f2eb4e71e8b2a02efc68614eb33a939c78"
+PBKDF2_ITERATIONS = "100000"
+TURNSTILE_SECRET_KEY = "0x4AAAAAAADG-mG-YfUq8IAKOff7V3YmJAY"
+FRONTEND_DOMAIN = "https://notes.dee.us.kg"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "notes-db"
+database_id = "3e67e82c-372c-43a9-81ee-69acb466befb"
+
+[[env.production.d1_databases]]
+binding = "BACKUP_DB"
+database_name = "notes-backup-db"
+database_id = "f0843e11-0b5d-488d-8307-674bf3bcbbdb"
+
+[[env.production.kv_namespaces]]
+binding = "LOGIN_RATE_LIMIT"
+id = "1d4a117d0f4948288289437f01956f83"
+
+[[env.production.kv_namespaces]]
+binding = "NOTE_HISTORY"
+id = "d5fae0ca8b0146389e8c4ee8ae4dfab2"
+
+[[env.production.kv_namespaces]]
+binding = "NOTES_BACKUP"
+id = "cfd23ee25c2b4769a8331def0296f1d9"
