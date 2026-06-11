@@ -328,20 +328,21 @@ function renderSortControl() {
 }
 
 // ====================== 回收站核心功能 ======================
+// 回收站功能 - 使用服务端 deleted_at 机制（与Modern版统一）
+import { fetchTrashNotes as apiFetchTrashNotes, restoreNote as apiRestoreNote, permanentDeleteNote as apiPermanentDeleteNote, clearTrash as apiClearTrash } from "../shared/api/index.js";
+
 const moveToRecycleBin = requireAuth(async function(noteId) {
   if (!confirm('⚠️ 确定将这篇笔记移到回收站吗？')) return;
   const targetNote = notes.find(n => n.id === noteId);
   if (!targetNote) { showToast('笔记不存在', 'error'); return; }
 
-  const newMeta = { ...targetNote.meta, is_deleted: true, deleted_at: Date.now() };
-  const title_cipher = await encrypt(targetNote.title, masterKey);
-  const ciphertext = await encrypt(targetNote.content, masterKey);
-  const category_cipher = await encrypt(targetNote.category, masterKey);
-  const tagsWithMeta = encodeMetaToTags(targetNote.tags, newMeta);
-  const tags_cipher = await encrypt(JSON.stringify(tagsWithMeta), masterKey);
-
   try {
-    const res = await saveNote(API_BASE, userId, { id: noteId, title_cipher, ciphertext, category_cipher, tags_cipher });
+    // 使用服务端软删除（设置deleted_at），与Modern版统一
+    const res = await fetch(`${API_BASE}/note`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
+      body: JSON.stringify({ id: noteId })
+    });
     if (!res.ok) { showToast('操作失败', 'error'); return; }
     await loadAllData();
     switchView('dashboard');
@@ -351,18 +352,9 @@ const moveToRecycleBin = requireAuth(async function(noteId) {
 
 const restoreNoteFromRecycleBin = requireAuth(async function(noteId) {
   if (!confirm('确定恢复这篇笔记吗？')) return;
-  const targetNote = notes.find(n => n.id === noteId);
-  if (!targetNote) { showToast('笔记不存在', 'error'); return; }
-
-  const newMeta = { ...targetNote.meta, is_deleted: false, deleted_at: 0 };
-  const title_cipher = await encrypt(targetNote.title, masterKey);
-  const ciphertext = await encrypt(targetNote.content, masterKey);
-  const category_cipher = await encrypt(targetNote.category, masterKey);
-  const tagsWithMeta = encodeMetaToTags(targetNote.tags, newMeta);
-  const tags_cipher = await encrypt(JSON.stringify(tagsWithMeta), masterKey);
-
   try {
-    const res = await saveNote(API_BASE, userId, { id: noteId, title_cipher, ciphertext, category_cipher, tags_cipher });
+    // 使用服务端恢复（清除deleted_at），与Modern版统一
+    const res = await apiRestoreNote(API_BASE, userId, noteId);
     if (!res.ok) { showToast('恢复失败', 'error'); return; }
     await loadAllData();
     renderRecycleBinView();
@@ -373,7 +365,7 @@ const restoreNoteFromRecycleBin = requireAuth(async function(noteId) {
 const permanentlyDeleteNote = requireAuth(async function(noteId) {
   if (!confirm('⚠️ 确定彻底删除？此操作不可恢复！')) return;
   try {
-    await deleteNote(API_BASE, userId, noteId);
+    await apiPermanentDeleteNote(API_BASE, userId, noteId);
     await loadAllData();
     renderRecycleBinView();
     showToast('✅ 笔记已彻底删除');
@@ -381,24 +373,55 @@ const permanentlyDeleteNote = requireAuth(async function(noteId) {
 });
 
 const emptyRecycleBin = requireAuth(async function() {
-  const recycleBinNotes = notes.filter(note => note.meta.is_deleted);
-  if (recycleBinNotes.length === 0) { showToast('回收站暂无内容', 'warning'); return; }
-  if (!confirm(`⚠️ 确定清空回收站？将永久删除 ${recycleBinNotes.length} 篇笔记，不可恢复！`)) return;
-
   try {
-    await batchDeleteNotes(API_BASE, userId, recycleBinNotes.map(n => n.id));
+    // 获取回收站数据确认数量
+    const res = await apiFetchTrashNotes(API_BASE, userId);
+    if (!res.ok) { showToast('获取回收站失败', 'error'); return; }
+    const trashNotes = await res.json();
+    if (trashNotes.length === 0) { showToast('回收站暂无内容', 'warning'); return; }
+    if (!confirm(`⚠️ 确定清空回收站？将永久删除 ${trashNotes.length} 篇笔记，不可恢复！`)) return;
+    await apiClearTrash(API_BASE, userId);
     await loadAllData();
     renderRecycleBinView();
     showToast('✅ 回收站已清空');
   } catch (e) { console.error(e); showToast('清空失败', 'error'); }
 });
 
-function renderRecycleBinView() {
+async function renderRecycleBinView() {
   const recycleBinList = document.getElementById('recycleBinList');
   const recycleBinCount = document.getElementById('recycleBinCount');
   if (!recycleBinList || !recycleBinCount) return;
 
-  const recycleBinNotes = notes.filter(note => note.meta.is_deleted);
+  // 从服务端回收站API获取数据（使用deleted_at，与Modern统一）
+  let recycleBinNotes = [];
+  try {
+    const res = await apiFetchTrashNotes(API_BASE, userId);
+    if (res.ok) {
+      const trashData = await res.json();
+      // 解密回收站数据
+      for (const note of trashData) {
+        try {
+          const decryptedTitle = await decrypt(note.title_cipher, masterKey);
+          recycleBinNotes.push({
+            id: note.id,
+            title: decryptedTitle || '无标题',
+            deleted_at: note.deleted_at || Date.now(),
+            category: note.category_cipher || ''
+          });
+        } catch (e) {
+          recycleBinNotes.push({
+            id: note.id,
+            title: '(加密内容)',
+            deleted_at: note.deleted_at || Date.now(),
+            category: note.category_cipher || ''
+          });
+        }
+      }
+    }
+  } catch (e) {
+    console.error('获取回收站失败:', e);
+  }
+
   recycleBinCount.textContent = recycleBinNotes.length;
 
   let html = '';
@@ -406,7 +429,7 @@ function renderRecycleBinView() {
     html = '<div class="text-center text-secondary py-16">回收站暂无内容</div>';
   } else {
     html = '<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">';
-    recycleBinNotes.sort((a, b) => b.meta.deleted_at - a.meta.deleted_at).forEach(note => {
+    recycleBinNotes.sort((a, b) => b.deleted_at - a.deleted_at).forEach(note => {
       const catName = categories.find(c => c.id === note.category)?.name || '未分类';
       html += `
         <div class="p-4 border border-dark-700 rounded-lg hover:border-danger transition-all bg-dark-900">
@@ -416,7 +439,7 @@ function renderRecycleBinView() {
           </div>
           <div class="text-sm text-secondary mb-3">
             <i class="fa-solid fa-folder mr-1"></i> ${catName} · 
-            <i class="fa-solid fa-trash mr-1"></i> 删除于 ${timeAgo(note.meta.deleted_at)}
+            <i class="fa-solid fa-trash mr-1"></i> 删除于 ${timeAgo(note.deleted_at)}
           </div>
           <div class="flex gap-2 justify-end">
             <button onclick="permanentlyDeleteNote('${note.id}')" 
@@ -658,6 +681,17 @@ function setupIdleLockListeners() {
   const events = ['mousemove', 'mousedown', 'click', 'scroll', 'keydown', 'keyup', 'touchstart', 'touchmove'];
   events.forEach(event => {
     document.addEventListener(event, () => { if (!isLocked) recordActivity(); }, { passive: true });
+  });
+  // Ctrl+L 快捷键：立即锁定系统
+  document.addEventListener('keydown', function(e) {
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'l' || e.key === 'L')) {
+      e.preventDefault();
+      if (!isLocked) {
+        masterKey = '';
+        lockSystem();
+        showToast('🔒 已通过快捷键锁定系统', 'info');
+      }
+    }
   });
 }
 
@@ -2305,6 +2339,29 @@ function showImportFilePicker(mode) {
 
 // ====================== 页面初始化 ======================
 document.addEventListener('DOMContentLoaded', function() {
+  // 检测是否从现代版切换过来（共享 sessionStorage 登录状态）
+  const savedUserId = sessionStorage.getItem('userId');
+  const savedMasterKey = sessionStorage.getItem('masterKey');
+  if (savedUserId && savedMasterKey) {
+    userId = savedUserId;
+    masterKey = savedMasterKey;
+    // 自动加载数据
+    (async () => {
+      try {
+        loadLockSettings();
+        setupIdleLockListeners();
+        await loadAllData();
+        onLoginSuccess();
+        // 加载分类列表到侧边栏
+        renderCategories();
+        // 恢复上次排序设置
+        loadSortSettings();
+      } catch (e) {
+        console.error('自动加载数据失败:', e);
+      }
+    })();
+  }
+
   const loginKey = document.getElementById('loginKey');
   if (loginKey) {
     loginKey.addEventListener('keypress', function(e) {
@@ -2438,4 +2495,13 @@ window.showImportModal = showImportModal;
 window.importNotes = importNotes;
 
 // 数据加载
+// ====================== 版本切换 ======================
+function switchToModern(page = 'login') {
+  // 从经典版切换到新UI时保留登录状态
+  sessionStorage.setItem('userId', userId);
+  sessionStorage.setItem('masterKey', masterKey);
+  window.location.href = `/modern/${page === 'login' ? 'login.html' : 'index.html'}`;
+}
+window.switchToModern = switchToModern;
+
 window.loadAllData = loadAllData;
