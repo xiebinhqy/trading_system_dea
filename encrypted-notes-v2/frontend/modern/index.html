@@ -1171,5 +1171,10 @@
 
 <!-- ==================== 主应用脚本 ==================== -->
 <script type="module" src="/modern/js/app.js"></script>
+<script>
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+</script>
 </body>
 </html>
