@@ -16,7 +16,7 @@ export const getCorsHeaders = (env) => {
 
   const origins = {
     development: "*",           // 本地开发允许所有源
-    staging: "https://staging-notes.dee.us.kg",
+    staging: "https://notestest.dee.us.kg",
     production: "https://notes.dee.us.kg"
   };
 
@@ -42,7 +42,7 @@ export const getFrontendDomain = (env) => {
   const environment = env?.ENVIRONMENT || "development";
   const domains = {
     development: "http://localhost:8787",
-    staging: "https://staging-notes.dee.us.kg",
+    staging: "https://notestest.dee.us.kg",
     production: "https://notes.dee.us.kg"
   };
 
@@ -76,6 +76,32 @@ export const getNotesBackupKV = (env) => {
   return env.NOTES_BACKUP;
 };
 
+/**
+ * 获取笔记缓存 KV 命名空间（冷热数据分离缓存层）
+ * 用于存储热笔记列表和热笔记完整内容
+ * 读取速度比 D1 快 5-10 倍
+ * @param {Object} env - Workers 环境变量
+ * @returns {Object} KV 命名空间
+ */
+export const getNotesCacheKV = (env) => {
+  return env.NOTES_CACHE;
+};
+
+/**
+ * 获取热数据判定阈值（毫秒）
+ * 超过此时间未访问的笔记将被降级为冷数据
+ * 默认 15 天（单位：毫秒）
+ */
+export const HOT_DATA_THRESHOLD_MS = 15 * 24 * 60 * 60 * 1000;
+
+/**
+ * 获取分页默认配置
+ */
+export const getPaginationDefaults = () => ({
+  page: 1,
+  limit: 50,
+  maxLimit: 200
+});
 /**
  * 获取当前环境名称
  * @param {Object} env - Workers 环境变量

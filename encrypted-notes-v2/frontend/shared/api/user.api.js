@@ -9,52 +9,54 @@
 
 /**
  * 用户登录（验证主密钥哈希）
- * POST /user/login
- * Body: { key_hash }
- * 
- * （从原始 index.html 精确提取，请求路径/方法/参数/请求头不变）
+ * POST /api/auth/login
+ * Body: { publicKey }
+ * 返回: { userId }
  */
 export async function loginUser(apiBase, keyHash) {
-  const res = await fetch(`${apiBase}/user/login`, {
+  const res = await fetch(`${apiBase}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key_hash: keyHash })
+    body: JSON.stringify({ publicKey: keyHash })
   });
   return res;
 }
 
 /**
  * 用户注册（创建新账号）
- * POST /user/register
- * Body: { key_hash }
- * 返回包含 recovery_code
- * 
- * （从原始 index.html 精确提取，请求路径/方法/参数/请求头不变）
+ * POST /api/auth/register
+ * Body: { publicKey, recoveryCodeHash }
+ * 返回: { success }
  */
-export async function registerUser(apiBase, keyHash) {
-  const res = await fetch(`${apiBase}/user/register`, {
+export async function registerUser(apiBase, keyHash, recoveryCodeHash) {
+  const res = await fetch(`${apiBase}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key_hash: keyHash })
+    body: JSON.stringify({
+      publicKey: keyHash,
+      recoveryCodeHash: recoveryCodeHash
+    })
   });
   return res;
 }
 
 /**
  * 使用恢复码重置主密钥
- * POST /user/reset-password
- * Body: { recovery_code, new_key_hash }
- * 返回新的恢复码
+ * POST /api/auth/recover
+ * Body: { publicKey, recoveryCodeHash }
+ * 返回: { success }
  * 
- * （从原始 index.html 精确提取，请求路径/方法/参数/请求头不变）
+ * @param {string} apiBase - API 基础地址
+ * @param {string} recoveryCodeHash - 恢复码的 SHA-256 哈希（非明文）
+ * @param {string} newKeyHash - 新主密钥的 SHA-256 哈希
  */
-export async function resetPassword(apiBase, recoveryCode, newKeyHash) {
-  const res = await fetch(`${apiBase}/user/reset-password`, {
+export async function resetPassword(apiBase, recoveryCodeHash, newKeyHash) {
+  const res = await fetch(`${apiBase}/api/auth/recover`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      recovery_code: recoveryCode,
-      new_key_hash: newKeyHash
+      publicKey: newKeyHash,
+      recoveryCodeHash: recoveryCodeHash
     })
   });
   return res;

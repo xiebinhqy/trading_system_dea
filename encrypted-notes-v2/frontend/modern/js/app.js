@@ -123,13 +123,21 @@ let eventLogs = [];
 const EventLogger = {
   _nextId: 1,
   _getTypeStyle(type) {
-    const map = { 创建: 'amber', 编辑: 'purple', 删除: 'red', 系统: 'blue', 成功: 'green' };
+    const map = { 
+      创建: 'amber', 编辑: 'purple', 删除: 'red', 系统: 'blue',
+      读取: 'teal', API: 'cyan', 缓存: 'emerald', 同步: 'indigo',
+      成功: 'green', 失败: 'red'
+    };
     return map[type] || 'blue';
   },
   _getTypeFrom(actionType) {
     if (actionType === 'create') return '创建';
     if (actionType === 'edit') return '编辑';
     if (actionType === 'delete') return '删除';
+    if (actionType === 'read') return '读取';
+    if (actionType === 'api') return 'API';
+    if (actionType === 'cache') return '缓存';
+    if (actionType === 'sync') return '同步';
     if (actionType === 'system') return '系统';
     return '系统';
   },
@@ -149,6 +157,10 @@ const EventLogger = {
     eventLogs.unshift(entry);
     // 也同步到实时日志
     LogManager.info(description);
+    // 异步推送到后端持久化（不阻塞主线程）
+    if (userId) {
+      EventPersistence.pushEvent(entry).catch(() => {});
+    }
     // 限制事件记录数量
     if (eventLogs.length > 200) eventLogs.length = 200;
     return entry;
@@ -179,7 +191,7 @@ const EventLogger = {
     }
     tbody.innerHTML = filtered.map(e => {
       const timeStr = new Date(e.time).toLocaleString('zh-CN', { hour12: false });
-      const typeColorMap = { amber: 'bg-amber-500/10 text-amber-400', purple: 'bg-purple-500/10 text-purple-400', red: 'bg-red-500/10 text-red-400', blue: 'bg-blue-500/10 text-blue-400', green: 'bg-green-500/10 text-green-400' };
+      const typeColorMap = { amber: 'bg-amber-500/10 text-amber-400', purple: 'bg-purple-500/10 text-purple-400', red: 'bg-red-500/10 text-red-400', blue: 'bg-blue-500/10 text-blue-400', green: 'bg-green-500/10 text-green-400', teal: 'bg-teal-500/10 text-teal-400', cyan: 'bg-cyan-500/10 text-cyan-400', emerald: 'bg-emerald-500/10 text-emerald-400', indigo: 'bg-indigo-500/10 text-indigo-400' };
       const statusColorMap = { green: 'bg-green-500/10 text-green-400', red: 'bg-red-500/10 text-red-400', amber: 'bg-amber-500/10 text-amber-400' };
       return `<tr class="hover:bg-dark-lighter/50 transition-colors">
         <td class="py-3 px-4 text-sm text-gray-400">${timeStr}</td>
@@ -346,22 +358,122 @@ const UnsavedChangesDetector = {
   }
 };
 
+// ====================== 加载遮罩管理 ======================
+const LoadingOverlay = {
+  show(text, subtext) {
+    const overlay = document.getElementById('loading-overlay');
+    if (!overlay) return;
+    const textEl = overlay.querySelector('.loader-text');
+    const subtextEl = overlay.querySelector('.loader-subtext');
+    if (textEl && text) textEl.textContent = text;
+    if (subtextEl && subtext) subtextEl.textContent = subtext;
+    overlay.classList.remove('hidden');
+  },
+  hide() {
+    const overlay = document.getElementById('loading-overlay');
+    if (!overlay) return;
+    overlay.classList.add('hidden');
+  }
+};
+
+// ====================== 事件日志持久化服务 ======================
+const EventPersistence = {
+  /**
+   * 从后端加载历史事件（KV: 近1个月 + DB: 更早的）
+   */
+  async loadHistory() {
+    try {
+      const res = await fetch(`${API_BASE}/api/events?userId=${userId}`, {
+        headers: { 'X-User-Id': userId }
+      });
+      if (!res.ok) throw new Error('获取事件历史失败');
+      const data = await res.json();
+      if (data && data.ok && Array.isArray(data.events)) {
+        // 合并后端事件到本地（后端事件在前，不覆盖本地已有的）
+        const existingIds = new Set(eventLogs.map(e => e.id));
+        const remoteEvents = data.events.filter(e => !existingIds.has('remote_' + e.id));
+        const mapped = remoteEvents.map(e => ({
+          id: 'remote_' + e.id,
+          time: e.time,
+          type: e.type,
+          typeColor: EventLogger._getTypeStyle(e.type),
+          description: e.description,
+          operator: e.operator || '管理员',
+          status: e.status || '成功',
+          statusColor: e.status === '成功' ? 'green' : e.status === '失败' ? 'red' : 'amber'
+        }));
+        // 合并去重并按时间排序
+        eventLogs = [...mapped, ...eventLogs]
+          .sort((a, b) => new Date(b.time) - new Date(a.time));
+        // 限制总数
+        if (eventLogs.length > 500) eventLogs.length = 500;
+      }
+    } catch (e) {
+      console.warn('加载历史事件失败（非致命）:', e.message);
+    }
+  },
+  /**
+   * 将事件推送到后端（KV存储近1个月）
+   */
+  async pushEvent(entry) {
+    try {
+      await fetch(`${API_BASE}/api/events`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-User-Id': userId
+        },
+        body: JSON.stringify({
+          time: entry.time,
+          type: entry.type,
+          description: entry.description,
+          operator: entry.operator,
+          status: entry.status
+        })
+      });
+    } catch (e) {
+      // 静默失败，不影响用户体验
+      console.warn('推送事件到后端失败:', e.message);
+    }
+  }
+};
+
 // ====================== 数据加载 ======================
 const DataLoader = {
   async loadAll() {
     userId = sessionStorage.getItem('userId') || "";
     masterKey = sessionStorage.getItem('masterKey') || "";
-    if (!userId || !masterKey) { ToastManager.show('请先登录', 'error'); LogManager.error('未检测到登录状态'); return; }
-    LogManager.info('开始加载数据...');
+    if (!userId || !masterKey) { 
+      ToastManager.show('请先登录', 'error'); 
+      LogManager.error('未检测到登录状态'); 
+      LoadingOverlay.hide();
+      return; 
+    }
+    // 检查是否处于锁定状态，如果是则显示锁定页面
+    if (sessionStorage.getItem('isLocked') === 'true') {
+      autoLockManager._immediateLock();
+      LoadingOverlay.hide();
+      return;
+    }
+    LoadingOverlay.show('正在连接服务器', '正在获取您的笔记数据...');
+    EventLogger.log('api', '开始加载数据 (前端→后端)', '管理员', '进行中');
     try {
+      LoadingOverlay.show('正在请求数据', '正在从后端获取笔记和分类列表...');
+      EventLogger.log('api', '请求笔记列表 (前端→后端 API)', '系统', '发送中');
       const [notesRes, categoriesRes] = await Promise.all([fetchNotes(API_BASE, userId), fetchCategories(API_BASE, userId)]);
       if (!notesRes.ok) throw new Error('获取笔记失败: ' + notesRes.status);
       if (!categoriesRes.ok) throw new Error('获取分类失败: ' + categoriesRes.status);
+      EventLogger.log('api', '收到笔记/分类数据 (后端→前端)', '系统', '成功');
+      EventLogger.log('sync', '数据到达前端，开始解密 (后端→前端传输完成)', '系统', '成功');
+      LoadingOverlay.show('正在解密数据', '正在解密您的笔记内容...');
       const rawNotes = await notesRes.json();
-      const rawCategories = await categoriesRes.json();
-      allNotes = await this.decryptNotes(rawNotes);
+      const rawCategories = await rawNotes && rawNotes.length >= 0 ? (await categoriesRes.json()) : await categoriesRes.json();
+      // 必须先解密分类再解密笔记，因为 decryptNotes 依赖 allCategories 做分类ID→名称映射
       allCategories = await this.decryptCategories(rawCategories);
-      LogManager.success(`加载完成: ${allNotes.length} 篇笔记, ${allCategories.length} 个分类`);
+      LoadingOverlay.show('正在解密笔记', `正在解密 ${rawNotes.length} 篇笔记...`);
+      allNotes = await this.decryptNotes(rawNotes);
+      LoadingOverlay.show('正在渲染页面', '正在更新数据看板和图表...');
+      EventLogger.log('read', `加载完成: ${allNotes.length} 篇笔记, ${allCategories.length} 个分类`, '管理员', '成功');
       DashboardUpdater.updateStats();
       DashboardUpdater.updateRecentUpdates();
       DashboardUpdater.updateRecentActivity();
@@ -369,8 +481,18 @@ const DataLoader = {
       DashboardUpdater.updateTrendChart();
       ChartManager.initAll();
       SidebarManager.renderCategories();
-      UnsavedChangesDetector.check();
-    } catch (e) { console.error('数据加载失败:', e); LogManager.error('数据加载失败: ' + e.message); ToastManager.show('数据加载失败', 'error'); }
+      // 注意：未保存草稿检测只在用户点击具体笔记时触发（_editNote），不在首页加载时弹出
+      // 加载历史事件
+      LoadingOverlay.show('正在加载事件日志', '正在同步历史事件记录...');
+      await EventPersistence.loadHistory();
+      EventLogger.renderTable();
+      LoadingOverlay.hide();
+    } catch (e) { 
+      console.error('数据加载失败:', e); 
+      LogManager.error('数据加载失败: ' + e.message); 
+      ToastManager.show('数据加载失败', 'error'); 
+      LoadingOverlay.hide();
+    }
   },
   async decryptNotes(rawNotes) {
     const decrypted = [];
@@ -404,17 +526,23 @@ const DataLoader = {
             } catch (e2) {}
           }
         }
-        // 如果 category 是分类 ID（UUID格式），映射为分类名称
-        let categoryName = category || "未分类";
-        if (category && category.length > 30) {
-          const foundCat = allCategories.find(c => c.id === category);
+    // 统一使用分类ID存储，兼容旧数据（名称或ID），同时映射显示名称
+        let categoryId = category || "";
+        let categoryName = "未分类";
+        if (categoryId.length > 30) {
+          const foundCat = allCategories.find(c => c.id === categoryId);
           if (foundCat) categoryName = foundCat.name;
+        } else if (categoryId) {
+          categoryName = categoryId;
+          const foundCat = allCategories.find(c => c.name === categoryId);
+          if (foundCat) categoryId = foundCat.id;
         }
         decrypted.push({ 
           id: note.id, 
           title: title || "未命名笔记", 
           content: content, 
           category: categoryName, 
+          categoryId: categoryId,
           tags: tagArray,
           tagsStr: tagArray.join(', '),
           updated_at: new Date(note.updated_at).getTime(), 
@@ -843,7 +971,7 @@ const DashboardUpdater = {
           noteId: noteId,
           masterKey: masterKey,
           onRestore: (restored) => {
-            ToastManager.show('版本已恢复', 'success');
+            ToastManager.show('版本内容已恢复，请记得保存', 'success');
             DataLoader.loadAll();
           }
         });
@@ -865,6 +993,7 @@ const DashboardUpdater = {
           try {
             const res = await apiDeleteNote(API_BASE, userId, nid);
             if (res.ok) {
+              EventLogger.log('delete', `删除笔记: ${note ? note.title : nid} (前端→后端→D1)`, '管理员', '成功');
               ToastManager.show('笔记已删除到回收站', 'success');
               await DataLoader.loadAll();
               DashboardUpdater._populateNotesDialog();
@@ -1028,8 +1157,8 @@ const NoteEditor = {
     const select = Utils.getElement('new-note-category');
     if (!select) return;
     select.innerHTML = '<option value="">未分类</option>';
-    // 使用分类名称作为value，与解密后的note.category保持一致
-    allCategories.forEach(cat => { const opt = document.createElement('option'); opt.value = cat.name; opt.dataset.catId = cat.id; opt.textContent = cat.name; select.appendChild(opt); });
+    // 使用分类ID作为value，与经典版保持一致（经典版使用cat.id）
+    allCategories.forEach(cat => { const opt = document.createElement('option'); opt.value = cat.id; opt.dataset.catId = cat.id; opt.textContent = cat.name; select.appendChild(opt); });
   },
   _initTagDropdown() {
     const select = Utils.getElement('tag-select-dropdown');
@@ -1124,9 +1253,10 @@ const NoteEditor = {
       if (res.ok) {
         DraftManager.remove(localDraft.id);
         CurrentEditorState.clear();
-        ToastManager.show('笔记已保存并加密到云端 ✓', 'success');
-        LogManager.success('笔记保存成功');
-        DialogManager.closeAll(); this.resetEditor(); await DataLoader.loadAll(); DraftManager.refreshDisplay();
+      ToastManager.show('笔记已保存并加密到云端 ✓', 'success');
+      LogManager.success('笔记保存成功');
+      EventLogger.log(isEditing ? 'edit' : 'create', `笔记${isEditing ? '更新' : '创建'}成功: ${data.titleText} (前端→后端→D1+KV)`, '管理员', '成功');
+      DialogManager.closeAll(); this.resetEditor(); await DataLoader.loadAll(); DraftManager.refreshDisplay();
       } else {
         const err = await res.json(); localDraft.statusText = '保存失败: ' + (err.err || '未知错误'); DraftManager.update(localDraft);
         ToastManager.show('保存失败，内容已保存到草稿箱', 'warning'); DraftManager.refreshDisplay();
@@ -1149,7 +1279,49 @@ const NoteEditor = {
 // ====================== 草稿管理器 ======================
 const DRAFT_KEY = 'encrypted_notes_drafts';
 const DraftManager = {
-  getAll() { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || '[]'); } catch { return []; } },
+  /** 扫描经典版格式的草稿键（draft_${userId}_note_* 和 draft_${userId}_new_note） */
+  _getClassicDraftKeys() {
+    const keys = [];
+    if (!userId) return keys;
+    const prefix = `draft_${userId}_`;
+    for (const key of Object.keys(localStorage)) {
+      if (key === `${prefix}new_note` || (key.startsWith(`${prefix}note_`) && key.length > prefix.length + 5)) {
+        keys.push(key);
+      }
+    }
+    return keys;
+  },
+  /** 去除重复键（现代版已导入的经典草稿） */
+  _cleanDuplicateClassicKeys(classicIds) {
+    const drafts = (() => { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || '[]'); } catch { return []; } })();
+    const imported = drafts.filter(d => d._classicKey);
+    for (const d of imported) {
+      const idx = classicIds.indexOf(d._classicKey);
+      if (idx >= 0) classicIds.splice(idx, 1);
+    }
+    return classicIds;
+  },
+  /** 获取所有草稿（合并现代格式 + 经典格式标记） */
+  getAll() {
+    let all = (() => { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || '[]'); } catch { return []; } })();
+    // 扫描经典版草稿键
+    let classicKeys = this._getClassicDraftKeys();
+    classicKeys = this._cleanDuplicateClassicKeys(classicKeys);
+    if (classicKeys.length > 0) {
+      for (const key of classicKeys) {
+        all.push({
+          id: 'legacy_' + btoa(key).replace(/[^a-zA-Z0-9]/g, '').substring(0, 20),
+          noteId: key.includes('_note_') ? key.split('_note_')[1] : null,
+          title: key.endsWith('_new_note') ? '(经典版新建草稿)' : '(经典版编辑草稿)',
+          content: '', category: '', tags: '',
+          createdAt: Date.now(), updatedAt: Date.now(),
+          status: 'legacy', statusText: '经典版草稿',
+          _classicKey: key
+        });
+      }
+    }
+    return all;
+  },
   save(draft) { const d = this.getAll(); d.unshift(draft); localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); },
   update(ud) { const d = this.getAll().map(x => x.id === ud.id ? {...x, ...ud} : x); localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); },
   markAsSaved(id) { this.update({ id, status:'saved', statusText:'已保存到云端' }); },
@@ -1259,15 +1431,18 @@ const CurrentEditorState = {
 };
 
 // ====================== 版本切换 ======================
-function switchToClassic() { window.location.href = '/classic'; }
+function switchToClassic() {
+  LoadingOverlay.show('正在切换到经典版', '请稍候，正在加载经典界面...');
+  setTimeout(() => { window.location.href = '/classic'; }, 300);
+}
 window.switchToClassic = switchToClassic;
 
 // ====================== 弹窗管理 ======================
 const DialogManager = {
   open(dialogId) { const d = Utils.getElement(dialogId); if (d) { d.style.display = 'flex'; LogManager.info(`打开${dialogId}`); } },
-  closeAll() {
+  closeAll(skipEditorSave) {
     const editorDialog = Utils.getElement('new-note-dialog');
-    if (editorDialog && editorDialog.style.display === 'flex') {
+    if (!skipEditorSave && editorDialog && editorDialog.style.display === 'flex') {
       const title = Utils.getElement('new-note-title');
       const editor = Utils.getElement('new-note-editor');
       if (title && editor && (title.value.trim() || editor.innerHTML.trim())) {
@@ -1827,7 +2002,12 @@ function _editNote(noteId) {
         window._editingNoteId = noteId;
         CurrentEditorState.clear();
         await NoteEditor.saveNote('formal');
-        ToastManager.show('已将本地草稿推送到服务端', 'success');
+        // 推送后打开编辑器
+        NoteEditor._initTagDropdown();
+        const nd = Utils.getElement('new-note-dialog');
+        if (nd) { nd.style.display = 'flex'; nd.style.zIndex = '9999'; }
+        CurrentEditorState.startAutoSave();
+        ToastManager.show('已将本地草稿推送到服务端，可继续编辑', 'success');
       },
       onRestore: () => {
         const titleEl = Utils.getElement('new-note-title');
@@ -1853,11 +2033,27 @@ function _editNote(noteId) {
           apiBase: API_BASE,
           userId: userId,
           noteId: noteId,
+          masterKey: masterKey,
           onRestore: (restored) => {
             const titleEl = Utils.getElement('new-note-title');
             const editorEl = Utils.getElement('new-note-editor');
+            const catSelectEl = Utils.getElement('new-note-category');
+            const tagsInputEl = Utils.getElement('new-note-tags');
             if (titleEl) titleEl.value = restored.title || '';
             if (editorEl) editorEl.innerHTML = restored.content || '';
+            if (catSelectEl) {
+              NoteEditor.populateCategories();
+              catSelectEl.value = restored.category || '';
+            }
+            if (tagsInputEl) {
+              // tags 可能是 JSON 字符串，尝试解析为逗号分隔的字符串
+              let tagsValue = restored.tags || '';
+              try {
+                const parsed = JSON.parse(tagsValue);
+                if (Array.isArray(parsed)) tagsValue = parsed.join(', ');
+              } catch (e) {}
+              tagsInputEl.value = tagsValue;
+            }
             ToastManager.show('版本已恢复到编辑器，请记得保存', 'success');
           }
         });
@@ -1877,7 +2073,7 @@ function _openEditorWithNote(note) {
   if (editor) editor.innerHTML = note.content;
   if (catSelect) {
     NoteEditor.populateCategories();
-    catSelect.value = note.category;
+    catSelect.value = note.categoryId || note.category || '';
   }
   if (tagsInput) tagsInput.value = (note.tags && Array.isArray(note.tags)) ? note.tags.join(', ') : '';
   NoteEditor._initTagDropdown();

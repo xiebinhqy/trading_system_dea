@@ -1,30 +1,24 @@
 # ==============================================
-# 加密笔记后端 wrangler 完整配置
-# 三环境完全隔离：生产环境(线上) + 测试环境(线上) + 本地环境(本地)
-# 版本：v2.1.2 - 适配新版 encrypted-notes-v2 框架架构
-# 兼容：Wrangler 4.92.0
+# 后端 API Worker - 处理 API 请求 + 提供前端静态资源
+# 本地开发时，cd backend && npm run dev → 8787 端口同时提供 API 和前端页面
 # ==============================================
-name = "encrypted-notes-backend"
+name = "notes-backend-api"
 main = "src/index.js"
 compatibility_date = "2024-04-01"
 compatibility_flags = ["nodejs_compat"]
 
 # ==============================================
-# 静态资源服务配置（经典版前端）
-# http://localhost:8787/          -> frontend/classic/index.html
-# http://localhost:8787/css/*     -> frontend/classic/css/*
-# http://localhost:8787/js/*      -> frontend/classic/js/*
-# http://localhost:8787/assets/*  -> frontend/classic/assets/*
-# http://localhost:8787/api/*     -> Worker 后端处理
+# 静态资源服务（绑定到 frontend/ 目录）
+# 目录包含：modern/ classic/ shared/
 # ==============================================
 [assets]
-directory = "../frontend/classic"
+directory = "../frontend"
 binding = "ASSETS"
-html_handling = "auto-trailing-slash"
-not_found_handling = "single-page-application"
+html_handling = "none"
+not_found_handling = "none"
 
 # ==============================================
-# 本地开发配置（固定端口8787）
+# 本地开发配置
 # ==============================================
 [dev]
 port = 8787
@@ -40,7 +34,7 @@ PBKDF2_ITERATIONS = "100000"
 ADMIN_EMAIL = "deattorxb@gmail.com"
 
 # ==============================================
-# 本地环境 - D1 数据库绑定（用于本地 wrangler dev）
+# 本地环境 - D1 数据库绑定
 # ==============================================
 [[d1_databases]]
 binding = "DB"
@@ -65,6 +59,10 @@ id = "db4e2eded4084eafa2b7b59e1ca39fe1"
 
 [[kv_namespaces]]
 binding = "NOTES_BACKUP"
+id = "c4cf44f2a5d547f68df71ab772995635"
+
+[[kv_namespaces]]
+binding = "NOTES_CACHE"
 id = "c4cf44f2a5d547f68df71ab772995635"
 
 # ==============================================
@@ -104,6 +102,10 @@ id = "db4e2eded4084eafa2b7b59e1ca39fe1"
 binding = "NOTES_BACKUP"
 id = "c4cf44f2a5d547f68df71ab772995635"
 
+[[env.staging.kv_namespaces]]
+binding = "NOTES_CACHE"
+id = "c4cf44f2a5d547f68df71ab772995635"
+
 # ==============================================
 # 生产环境（production）
 # ==============================================
@@ -139,4 +141,8 @@ id = "d5fae0ca8b0146389e8c4ee8ae4dfab2"
 
 [[env.production.kv_namespaces]]
 binding = "NOTES_BACKUP"
+id = "cfd23ee25c2b4769a8331def0296f1d9"
+
+[[env.production.kv_namespaces]]
+binding = "NOTES_CACHE"
 id = "cfd23ee25c2b4769a8331def0296f1d9"

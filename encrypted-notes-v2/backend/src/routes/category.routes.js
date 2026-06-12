@@ -59,12 +59,14 @@ const handleGetCategories = async (env, userId) => {
 /**
  * 创建分类
  * POST /api/categories
- * Body: { name, color }
+ * Body: { name_cipher, color }
+ * 数据端对端加密，服务器只存储不解密
  */
 const handleCreateCategory = async (env, userId, body) => {
   try {
-    const { name, color } = body;
-    const result = await categoryService.createCategory(env, userId, name, color);
+    const { name_cipher, color } = body;
+    // 使用 name 字段存储密文，与 v1 兼容路由一致
+    const result = await categoryService.createCategory(env, userId, name_cipher, color);
     return jsonSuccess(result, env, 201);
   } catch (error) {
     return jsonError("创建分类失败", 500, env);
@@ -74,12 +76,13 @@ const handleCreateCategory = async (env, userId, body) => {
 /**
  * 更新分类
  * PUT /api/categories/:id
- * Body: { name, color }
+ * Body: { name_cipher, color }
+ * 数据端对端加密，服务器只存储不解密
  */
 const handleUpdateCategory = async (env, categoryId, userId, body) => {
   try {
-    const { name, color } = body;
-    const result = await categoryService.updateCategory(env, categoryId, userId, name, color);
+    const { name_cipher, color } = body;
+    const result = await categoryService.updateCategory(env, categoryId, userId, name_cipher, color);
     if (!result.success) {
       return jsonError("分类不存在", 404, env);
     }

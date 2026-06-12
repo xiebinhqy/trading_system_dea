@@ -17,7 +17,12 @@ import * as userService from "../services/user.service.js";
  * @returns {Promise<Response>}
  */
 export const handleUserRoute = async (request, env, url) => {
-  const body = await request.json();
+  let body;
+  try {
+    body = await request.json();
+  } catch (e) {
+    return jsonError("无效的请求体", 400, env);
+  }
 
   switch (url.pathname) {
     case "/api/auth/register":
@@ -39,13 +44,17 @@ export const handleUserRoute = async (request, env, url) => {
 const handleRegister = async (env, body) => {
   try {
     const { publicKey, recoveryCodeHash } = body;
+    if (!publicKey || !recoveryCodeHash) {
+      return jsonError("缺少必填参数: publicKey 或 recoveryCodeHash", 400, env);
+    }
     const result = await userService.registerUser(env, publicKey, recoveryCodeHash);
     return jsonSuccess(result, env);
   } catch (error) {
+    console.error("Register error:", error);
     if (error.type) {
       return jsonError(error.type.message, error.type.status, env);
     }
-    return jsonError("注册失败", 500, env);
+    return jsonError("注册失败: " + (error.message || JSON.stringify(error)), 500, env);
   }
 };
 
@@ -57,13 +66,17 @@ const handleRegister = async (env, body) => {
 const handleLogin = async (env, body) => {
   try {
     const { publicKey } = body;
+    if (!publicKey) {
+      return jsonError("缺少必填参数: publicKey", 400, env);
+    }
     const result = await userService.loginUser(env, publicKey);
     return jsonSuccess(result, env);
   } catch (error) {
+    console.error("Login error:", error);
     if (error.type) {
       return jsonError(error.type.message, error.type.status, env);
     }
-    return jsonError("登录失败", 500, env);
+    return jsonError("登录失败: " + (error.message || JSON.stringify(error)), 500, env);
   }
 };
 
@@ -75,12 +88,16 @@ const handleLogin = async (env, body) => {
 const handleRecover = async (env, body) => {
   try {
     const { publicKey, recoveryCodeHash } = body;
+    if (!publicKey || !recoveryCodeHash) {
+      return jsonError("缺少必填参数: publicKey 或 recoveryCodeHash", 400, env);
+    }
     const result = await userService.recoverUser(env, publicKey, recoveryCodeHash);
     return jsonSuccess(result, env);
   } catch (error) {
+    console.error("Recover error:", error);
     if (error.type) {
       return jsonError(error.type.message, error.type.status, env);
     }
-    return jsonError("恢复失败", 500, env);
+    return jsonError("恢复失败: " + (error.message || JSON.stringify(error)), 500, env);
   }
 };

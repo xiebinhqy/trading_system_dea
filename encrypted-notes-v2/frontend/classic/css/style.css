@@ -234,7 +234,24 @@ html, body {
 }
 
 /* 【核心修复】编辑器文本域滚动 */
-#noteContent {
+.note-editor-content {
   resize: none;
   overflow-y: auto;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  line-height: 1.6;
+  color: #e2e8f0;
+}
+
+/* contentEditable placeholder */
+.note-editor-content:empty::before {
+  content: attr(placeholder);
+  color: #64748b;
+  pointer-events: none;
+}
+
+.note-editor-content:focus {
+  outline: none;
+  border-color: #6366f1;
+  box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.5);
 }

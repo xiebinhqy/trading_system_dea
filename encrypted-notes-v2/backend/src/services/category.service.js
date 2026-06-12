@@ -20,7 +20,13 @@ export const getCategories = async (env, userId) => {
     "SELECT id, name, color FROM categories WHERE user_id = ? ORDER BY id"
   ).bind(userId).all();
 
-  return categories.results;
+  // 返回 name_cipher 字段名，与 v1 兼容路由保持一致
+  // 数据库中 name 字段存储的是前端加密的密文
+  return categories.results.map(cat => ({
+    id: cat.id,
+    name_cipher: cat.name || "",
+    color: cat.color || ""
+  }));
 };
 
 /**

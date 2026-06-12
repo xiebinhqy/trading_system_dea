@@ -537,6 +537,30 @@ async function getAllDrafts() {
       if (draft) drafts.push(draft);
     }
   }
+
+  // 同时读取现代版草稿（encrypted_notes_drafts）以保持双版本草稿箱一致
+  try {
+    const modernDrafts = JSON.parse(localStorage.getItem('encrypted_notes_drafts') || '[]');
+    const existingNoteIds = drafts.map(d => d.noteId).filter(Boolean);
+    const existingTitles = drafts.map(d => d.title);
+    for (const md of modernDrafts) {
+      if (md.status === 'saved') continue;
+      // 去重：如果经典版已有相同 noteId 或标题的草稿，跳过
+      if (md.noteId && existingNoteIds.includes(md.noteId)) continue;
+      if (md.title && existingTitles.includes(md.title)) continue;
+      drafts.push({
+        draftType: md.noteId ? DRAFT_TYPE.EXISTING_NOTE : DRAFT_TYPE.NEW_NOTE,
+        noteId: md.noteId || null,
+        title: md.title || '',
+        content: md.content || '',
+        category: md.category || '',
+        tags: md.tags || '',
+        savedAt: md.updatedAt || md.createdAt || Date.now(),
+        _source: 'modern'
+      });
+    }
+  } catch (e) {}
+
   return drafts.sort((a, b) => b.savedAt - a.savedAt);
 }
 
@@ -565,7 +589,7 @@ function setupAutoSave() {
     if (currentView === 'editor' && !isLocked) {
       const draftData = {
         title: document.getElementById('noteTitle').value,
-        content: document.getElementById('noteContent').value,
+        content: document.getElementById('noteContent').innerHTML,
         category: document.getElementById('noteCategory').value,
         tags: document.getElementById('noteTags').value
       };
@@ -611,6 +635,8 @@ function showLockWarning() {
 function lockSystem() {
   if (isLocked) return;
   isLocked = true;
+  // 设置锁定标志到 sessionStorage，防止刷新页面后绕过锁定
+  sessionStorage.setItem('isLocked', 'true');
   if (idleLockTimer) clearTimeout(idleLockTimer);
   if (idleWarningTimer) clearTimeout(idleWarningTimer);
   if (autoSaveTimer) clearInterval(autoSaveTimer);
@@ -658,10 +684,19 @@ async function unlockSystem() {
   const unlockKey = document.getElementById('unlockKey').value;
   if (!unlockKey) { showToast('请输入主密钥', 'error'); return; }
   const keyHash = await getKeyHash(unlockKey);
-  const originalKeyHash = await getKeyHash(masterKey);
+  // 优先使用内存中的 masterKey，若为空（刷新后）则从 sessionStorage 恢复
+  const currentMasterKey = masterKey || sessionStorage.getItem('masterKey') || '';
+  const originalKeyHash = await getKeyHash(currentMasterKey);
   if (keyHash !== originalKeyHash) { showToast('主密钥错误', 'error'); return; }
   
+  // 如果 masterKey 被清除（如 Ctrl+L 后刷新），恢复它
+  if (!masterKey && currentMasterKey) {
+    masterKey = currentMasterKey;
+  }
+  
   isLocked = false;
+  // 清除锁定标志
+  sessionStorage.removeItem('isLocked');
   const lockScreen = document.getElementById('lockScreen');
   if (lockScreen) lockScreen.remove();
   recordActivity();
@@ -672,6 +707,8 @@ async function unlockSystem() {
 
 function logoutFromLock() {
   isLocked = false;
+  // 清除锁定标志
+  sessionStorage.removeItem('isLocked');
   const lockScreen = document.getElementById('lockScreen');
   if (lockScreen) lockScreen.remove();
   logout();
@@ -955,7 +992,7 @@ async function renderDraftsView() {
             <i class="fa-solid fa-clock mr-1"></i> ${timeAgo(draft.savedAt)}
           </div>
           <div class="text-xs text-secondary mb-4 line-clamp-2">
-            ${draft.content.substring(0, 100)}${draft.content.length > 100 ? '...' : ''}
+            ${(draft.content || '').replace(/<[^>]*>/g, '').substring(0, 100)}${(draft.content || '').replace(/<[^>]*>/g, '').length > 100 ? '...' : ''}
           </div>
           <div class="flex gap-2 justify-end">
             <button onclick="deleteDraft('${draft.draftType}', '${draft.noteId || ''}'); renderDraftsView();" 
@@ -984,7 +1021,7 @@ async function openDraft(draftType, noteId) {
   currentNoteId = noteId || crypto.randomUUID();
   
   document.getElementById('noteTitle').value = draft.title;
-  document.getElementById('noteContent').value = draft.content;
+  document.getElementById('noteContent').innerHTML = draft.content;
   document.getElementById('noteCategory').value = draft.category;
   document.getElementById('noteTags').value = draft.tags;
 
@@ -1014,6 +1051,9 @@ async function loginOrRegister() {
     if (loginRes.ok) {
       const data = await loginRes.json();
       userId = data.user_id;
+      // 保存登录状态到 sessionStorage，支持刷新后恢复
+      sessionStorage.setItem('userId', userId);
+      sessionStorage.setItem('masterKey', masterKey);
       onLoginSuccess();
     } else {
       const registerRes = await registerUser(API_BASE, keyHash);
@@ -1021,6 +1061,9 @@ async function loginOrRegister() {
       if (registerRes.ok) {
         const data = await registerRes.json();
         userId = data.user_id;
+        // 保存登录状态到 sessionStorage，支持刷新后恢复
+        sessionStorage.setItem('userId', userId);
+        sessionStorage.setItem('masterKey', masterKey);
         showRecoveryCodeModal(data.recovery_code);
         onLoginSuccess();
       } else {
@@ -1139,6 +1182,10 @@ function logout() {
   currentKnowledgeView = 'home';
   currentKnowledgeCategory = null;
   currentKnowledgeNote = null;
+  // 清除 sessionStorage 中的登录和锁定状态
+  sessionStorage.removeItem('userId');
+  sessionStorage.removeItem('masterKey');
+  sessionStorage.removeItem('isLocked');
   
   const loginPage = document.getElementById('loginPage');
   const appPage = document.getElementById('appPage');
@@ -1439,7 +1486,7 @@ const createNewNote = requireAuth(async function() {
     renderCategories();
     await new Promise(resolve => setTimeout(resolve, 10));
     document.getElementById('noteTitle').value = newDraft.title;
-    document.getElementById('noteContent').value = newDraft.content;
+    document.getElementById('noteContent').innerHTML = newDraft.content;
     document.getElementById('noteCategory').value = newDraft.category;
     document.getElementById('noteTags').value = newDraft.tags;
     document.getElementById('noteMeta').innerHTML = `恢复新建草稿 · 最后保存: ${formatTime(newDraft.savedAt)}`;
@@ -1450,7 +1497,7 @@ const createNewNote = requireAuth(async function() {
     currentNoteId = crypto.randomUUID();
     currentDraftType = DRAFT_TYPE.NEW_NOTE;
     document.getElementById('noteTitle').value = '';
-    document.getElementById('noteContent').value = '';
+    document.getElementById('noteContent').innerHTML = '';
     document.getElementById('noteCategory').value = '';
     document.getElementById('noteTags').value = '';
     document.getElementById('noteMeta').innerHTML = `新建笔记 · ${formatTime(Date.now())}`;
@@ -1481,7 +1528,9 @@ const openNote = requireAuth(async function(id) {
   // 懒加载：按需解密该笔记的内容（性能优化）
   await ensureNoteContentLoaded(targetNote);
 
-  renderCategories();
+  // 先切换到编辑器视图（switchView内部会调用renderCategories重建下拉框）
+  switchView('editor');
+  renderNotes();
   
   await new Promise(resolve => {
     requestAnimationFrame(() => {
@@ -1499,14 +1548,35 @@ const openNote = requireAuth(async function(id) {
 
   if (useDraft && draft) {
     document.getElementById('noteTitle').value = draft.title;
-    document.getElementById('noteContent').value = draft.content;
-    document.getElementById('noteCategory').value = draft.category;
+    document.getElementById('noteContent').innerHTML = draft.content;
+    
+    // 恢复草稿时，优先使用草稿的分类，回退到笔记原始分类
+    const draftCategory = draft.category || targetNote.category || '';
+    const noteCategoryEl = document.getElementById('noteCategory');
+    if (noteCategoryEl) {
+      let optionExists = false;
+      for (let i = 0; i < noteCategoryEl.options.length; i++) {
+        if (noteCategoryEl.options[i].value === draftCategory) {
+          optionExists = true;
+          break;
+        }
+      }
+      if (draftCategory && !optionExists) {
+        const tempOption = document.createElement('option');
+        tempOption.value = draftCategory;
+        const catName = categories.find(c => c.id === draftCategory)?.name || '未分类';
+        tempOption.textContent = catName;
+        noteCategoryEl.appendChild(tempOption);
+      }
+      noteCategoryEl.value = draftCategory;
+    }
+    
     document.getElementById('noteTags').value = draft.tags;
     updateDraftIndicator('draft');
     showToast('✅ 已恢复编辑草稿', 'info');
   } else {
     document.getElementById('noteTitle').value = targetNote.title;
-    document.getElementById('noteContent').value = targetNote.content;
+    document.getElementById('noteContent').innerHTML = targetNote.content;
     
     const noteCategoryEl = document.getElementById('noteCategory');
     if (noteCategoryEl) {
@@ -1546,8 +1616,6 @@ const openNote = requireAuth(async function(id) {
   
   document.getElementById('noteWordCount').textContent = `${wordCount} 字`;
 
-  switchView('editor');
-  renderNotes();
   recordActivity();
 });
 
@@ -1636,7 +1704,7 @@ function showSaveOptionsModal() {
 async function saveAsDraft() {
   const draftData = {
     title: document.getElementById('noteTitle').value,
-    content: document.getElementById('noteContent').value,
+    content: document.getElementById('noteContent').innerHTML,
     category: document.getElementById('noteCategory').value,
     tags: document.getElementById('noteTags').value
   };
@@ -1651,7 +1719,7 @@ async function saveAsDraft() {
 const saveAsFormalNote = requireAuth(async function() {
   if (!currentNoteId) createNewNote();
   const title = document.getElementById('noteTitle').value.trim();
-  const content = document.getElementById('noteContent').value;
+  const content = document.getElementById('noteContent').innerHTML;
   const categoryId = document.getElementById('noteCategory').value;
   const tagsInput = document.getElementById('noteTags').value;
   
@@ -1940,7 +2008,7 @@ function renderKnowledgeDetail() {
     `;
   }
   if (knowledgeDetailContent) {
-    knowledgeDetailContent.innerHTML = marked.parse(note.content || '');
+    knowledgeDetailContent.innerHTML = note.content || '';
   }
 }
 
@@ -2054,7 +2122,7 @@ async function renderSharePage(shareKey) {
     
     const data = await res.json();
     document.getElementById('shareTitle').textContent = data.title || '无标题';
-    document.getElementById('shareContent').innerHTML = marked.parse(data.content || '');
+    document.getElementById('shareContent').innerHTML = data.content || '';
   } catch (e) {
     console.error(e);
     document.getElementById('shareTitle').textContent = '加载失败';
@@ -2342,9 +2410,14 @@ document.addEventListener('DOMContentLoaded', function() {
   // 检测是否从现代版切换过来（共享 sessionStorage 登录状态）
   const savedUserId = sessionStorage.getItem('userId');
   const savedMasterKey = sessionStorage.getItem('masterKey');
+  
   if (savedUserId && savedMasterKey) {
     userId = savedUserId;
     masterKey = savedMasterKey;
+    
+    // 检查是否处于锁定状态
+    const isLocked = sessionStorage.getItem('isLocked') === 'true';
+    
     // 自动加载数据
     (async () => {
       try {
@@ -2356,6 +2429,11 @@ document.addEventListener('DOMContentLoaded', function() {
         renderCategories();
         // 恢复上次排序设置
         loadSortSettings();
+        
+        // 如果处于锁定状态，加载完成后立即显示锁屏
+        if (isLocked) {
+          lockSystem();
+        }
       } catch (e) {
         console.error('自动加载数据失败:', e);
       }
@@ -2505,3 +2583,4 @@ function switchToModern(page = 'login') {
 window.switchToModern = switchToModern;
 
 window.loadAllData = loadAllData;
+发现未保存的编辑草稿

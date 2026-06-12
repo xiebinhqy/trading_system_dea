@@ -58,3 +58,6 @@ frontend/classic/dist/
 check_staging.ps1
 check_staging2.ps1
 check_staging3.ps1
+
+# Exported staging data (contains sensitive data)
+backend/staging-data/

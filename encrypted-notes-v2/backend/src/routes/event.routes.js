@@ -1,0 +1,162 @@
+// event.routes.js v1.0.0
+/**
+ * 事件日志 API 路由
+ * 
+ * KV 存储近 1 个月的事件（快速读取）
+ * D1 数据库存储所有历史事件（持久化）
+ * 
+ * 路由规则：
+ * - GET  /api/events       → 获取事件历史
+ * - POST /api/events       → 新增事件
+ */
+
+import { jsonSuccess, jsonError } from "../utils/response.js";
+import { getRateLimitKV } from "../config/constants.js";
+
+// 事件在 KV 中的 TTL：35 天（确保超过 1 个月的有效期）
+const KV_EVENT_TTL = 86400 * 35;
+
+// KV Key 前缀
+const EVENTS_KEY_PREFIX = "events:";
+
+/**
+ * 处理事件路由
+ */
+export async function handleEventRoute(request, env, url, userId) {
+  const method = request.method;
+
+  if (method === "GET") {
+    return getEvents(request, env, userId);
+  }
+
+  if (method === "POST") {
+    return addEvent(request, env, userId);
+  }
+
+  return jsonError("Method not allowed", 405, env);
+}
+
+/**
+ * 获取事件历史
+ * 优先从 KV 读取近 1 个月的事件，同时查询 D1 中更早的事件
+ */
+async function getEvents(request, env, userId) {
+  try {
+    const DB = env.DB;
+    const KV = getRateLimitKV(env);
+
+    // 1. 从 KV 获取近 1 个月的事件
+    let kvEvents = [];
+    if (KV) {
+      try {
+        const kvData = await KV.get(`${EVENTS_KEY_PREFIX}${userId}`, "json");
+        if (Array.isArray(kvData)) {
+          kvEvents = kvData;
+        }
+      } catch (e) {
+        console.warn("从 KV 读取事件失败:", e.message);
+      }
+    }
+
+    // 2. 从 D1 获取 1 个月前的历史事件
+    let dbEvents = [];
+    try {
+      const oneMonthAgo = new Date();
+      oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
+      const cutoffTime = oneMonthAgo.toISOString();
+
+      const result = await DB.prepare(
+        "SELECT id, time, type, description, operator, status FROM event_logs WHERE user_id = ? AND time < ? ORDER BY time DESC LIMIT 500"
+      ).bind(userId, cutoffTime).all();
+
+      dbEvents = (result.results || []).map(row => ({
+        id: row.id,
+        time: row.time,
+        type: row.type,
+        description: row.description,
+        operator: row.operator,
+        status: row.status
+      }));
+    } catch (e) {
+      console.warn("从 D1 读取历史事件失败:", e.message);
+    }
+
+    // 3. 合并 KV 和 DB 的事件（KV 事件在前，按时间降序）
+    const allEvents = [...kvEvents, ...dbEvents]
+      .sort((a, b) => new Date(b.time) - new Date(a.time))
+      .slice(0, 1000); // 限制返回数量
+
+    return jsonSuccess({ events: allEvents }, env);
+  } catch (err) {
+    console.error("获取事件历史失败:", err);
+    return jsonSuccess({ events: [] }, env); // 降级返回空列表，不影响前端
+  }
+}
+
+/**
+ * 新增事件
+ * 同时写入 KV（近 1 个月）和 D1（持久化）
+ */
+async function addEvent(request, env, userId) {
+  try {
+    const body = await request.json();
+    const { time, type, description, operator, status } = body;
+
+    if (!time || !type || !description) {
+      return jsonError("缺少必要字段: time, type, description", 400, env);
+    }
+
+    const DB = env.DB;
+    const KV = getRateLimitKV(env);
+
+    const eventRecord = {
+      time: time,
+      type: type,
+      description: description,
+      operator: operator || '管理员',
+      status: status || '成功'
+    };
+
+    // 1. 写入 D1 数据库（持久化，用于超过 1 个月的历史记录）
+    try {
+      await DB.prepare(
+        "INSERT INTO event_logs (user_id, time, type, description, operator, status) VALUES (?, ?, ?, ?, ?, ?)"
+      ).bind(userId, time, type, description, eventRecord.operator, eventRecord.status).run();
+    } catch (e) {
+      console.warn("写入 D1 事件日志失败:", e.message);
+    }
+
+    // 2. 写入 KV（近 1 个月的快速读取）
+    if (KV) {
+      try {
+        const kvKey = `${EVENTS_KEY_PREFIX}${userId}`;
+        const existingData = await KV.get(kvKey, "json");
+        let events = Array.isArray(existingData) ? existingData : [];
+
+        // 添加新事件到列表头部
+        events.unshift(eventRecord);
+
+        // 只保留最近 1 个月的事件在 KV 中
+        const oneMonthAgo = new Date();
+        oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
+        events = events.filter(e => new Date(e.time) >= oneMonthAgo);
+
+        // 限制 KV 中事件数量（防止 KV 值过大）
+        if (events.length > 2000) {
+          events = events.slice(0, 2000);
+        }
+
+        await KV.put(kvKey, JSON.stringify(events), {
+          expirationTtl: KV_EVENT_TTL
+        });
+      } catch (e) {
+        console.warn("写入 KV 事件日志失败:", e.message);
+      }
+    }
+
+    return jsonSuccess({ saved: true }, env);
+  } catch (err) {
+    console.error("新增事件失败:", err);
+    return jsonSuccess({ saved: false }, env); // 降级返回，不影响前端
+  }
+}

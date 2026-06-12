@@ -37,9 +37,16 @@ export {
 export {
   // 笔记
   fetchNotes,
+  fetchNotesPaginated,    // v2 分页获取
+  fetchNoteById,          // v2 获取单条
   saveNote,
   deleteNote,
   batchDeleteNotes,
+  // 回收站
+  fetchTrashNotes,
+  restoreNote,
+  permanentDeleteNote,
+  clearTrash,
   // 分类
   fetchCategories,
   saveCategory,
