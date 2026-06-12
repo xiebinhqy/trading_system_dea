@@ -479,7 +479,7 @@ const DataLoader = {
       DashboardUpdater.updateRecentActivity();
       DashboardUpdater.updateCategoryPieChart();
       DashboardUpdater.updateTrendChart();
-      ChartManager.initAll();
+      ChartManager.initDashboardCharts();
       SidebarManager.renderCategories();
       // 注意：未保存草稿检测只在用户点击具体笔记时触发（_editNote），不在首页加载时弹出
       // 加载历史事件
@@ -712,7 +712,7 @@ const DashboardUpdater = {
     this.updateTrendChart();
     this._updateCard('待保存草稿', DraftManager.getAll().filter(d => d.status !== 'saved').length);
     SidebarManager.renderCategories();
-    ChartManager.initAll();
+    ChartManager.initDashboardCharts();
   },
   async refreshTrashCount() {
     try {
@@ -1563,6 +1563,18 @@ const ChartManager = {
     this.createTrendChart(); this.createCategoryPieChart(); this.createDetailPieChart(); this.createActivityChart(); this.createTagChart(); this.createLengthChart(); this.createEditTimeChart();
     DashboardUpdater.updateTrendChart(); DashboardUpdater.updateCategoryPieChart();
   },
+  /** Only init Dashboard charts (trend + pie), used for initial load */
+  initDashboardCharts() {
+    if (typeof Chart === 'undefined') return;
+    this.destroyAll(); charts = {};
+    this.createTrendChart(); this.createCategoryPieChart(); this.createDetailPieChart();
+    DashboardUpdater.updateTrendChart(); DashboardUpdater.updateCategoryPieChart();
+  },
+  /** Init analysis page charts (activity/tag/length/editTime), lazy-load */
+  initAnalysisCharts() {
+    if (typeof Chart === 'undefined') return;
+    this.createActivityChart(); this.createTagChart(); this.createLengthChart(); this.createEditTimeChart();
+  },
   destroyAll() { Object.values(charts).forEach(c => { try { c.destroy(); } catch(e) {} }); },
   createTrendChart() {
     const ctx = Utils.getElement('noteTrendChart'); if (!ctx) return;
@@ -1723,7 +1735,7 @@ const EventManager = {
         Utils.queryAll('.page-content').forEach(p => { p.classList.add('hidden'); p.classList.remove('active'); });
         const pageId = this.getAttribute('data-tab')+'-page', page = Utils.getElement(pageId);
         if (page) { page.classList.remove('hidden'); setTimeout(() => page.classList.add('active'), CONFIG.PAGE_TRANSITION_DELAY); }
-        if (pageId === 'analysis-page') setTimeout(() => ChartManager.initAll(), CONFIG.CHART_DESTROY_DELAY);
+        if (pageId === 'analysis-page') setTimeout(() => { ChartManager.initDashboardCharts(); ChartManager.initAnalysisCharts(); }, CONFIG.CHART_DESTROY_DELAY);
         LogManager.info(`切换到${this.textContent}页面`);
       });
     });
@@ -2143,7 +2155,7 @@ async function _editCategory(catId, newName, newColor) {
       SidebarManager.renderCategories();
       DashboardUpdater.updateCategoryPieChart();
       DashboardUpdater.updateRecentUpdates();
-      ChartManager.initAll();
+      ChartManager.initDashboardCharts();
       if (Utils.getElement('total-categories-dialog')?.style.display === 'flex') {
         DashboardUpdater._populateCategoriesDialog();
       }
@@ -2166,7 +2178,7 @@ async function _deleteCategory(catId) {
       SidebarManager.renderCategories();
       DashboardUpdater.updateCategoryPieChart();
       DashboardUpdater.updateRecentUpdates();
-      ChartManager.initAll();
+      ChartManager.initDashboardCharts();
     } else {
       const err = await res.json();
       ToastManager.show('删除分类失败: ' + (err.err || '未知错误'), 'error');
@@ -2236,7 +2248,7 @@ async function _saveNewCategory() {
       NoteEditor.populateCategories();
       DashboardUpdater.updateCategoryPieChart();
       DashboardUpdater.updateRecentUpdates();
-      ChartManager.initAll();
+      ChartManager.initDashboardCharts();
     } else {
       const err = await res.json();
       ToastManager.show('创建分类失败: ' + (err.err || '未知错误'), 'error');
@@ -2390,7 +2402,7 @@ function _openEditTagDialog(tagName) {
 document.addEventListener('DOMContentLoaded', async () => {
   TimeManager.init();
   CountAnimation.init();
-  ChartManager.initAll();
+  ChartManager.initDashboardCharts();
   EventManager.init();
   LogManager.info('页面加载完成');
   await DataLoader.loadAll();

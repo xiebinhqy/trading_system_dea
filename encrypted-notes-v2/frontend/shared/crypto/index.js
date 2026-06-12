@@ -10,5 +10,5 @@
  * - decrypt(ciphertextStr, secret) → aes.js：AES-GCM 解密
  */
 
-export { getKey, getKeyHash } from "./key.js";
+export { getKey, getKeyHash, clearKeyCache } from "./key.js";
 export { encrypt, decrypt } from "./aes.js";

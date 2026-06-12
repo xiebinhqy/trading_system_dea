@@ -10,7 +10,7 @@
  */
 
 import { getUserSettings, updateUserSettings } from '../../shared/api/settings.api.js';
-import { getKeyHash } from '../../shared/crypto/index.js';
+import { getKeyHash, clearKeyCache } from '../../shared/crypto/index.js';
 
 // 锁定超时选项（分钟），0 表示永不锁定
 const LOCK_TIMEOUT_OPTIONS = [5, 10, 30, 0];
@@ -134,6 +134,8 @@ class AutoLockManager {
     this.isLocked = true;
     // 设置锁定标志到 sessionStorage，防止刷新页面后绕过锁定
     sessionStorage.setItem('isLocked', 'true');
+    // 清除密钥缓存，防止锁定期间密钥仍可用于解密
+    clearKeyCache();
     if (this.onLock) {
       this.onLock(); // 清除 masterKey
     }
@@ -164,6 +166,8 @@ class AutoLockManager {
     this.isLocked = true;
     // 设置锁定标志到 sessionStorage，防止刷新页面后绕过锁定
     sessionStorage.setItem('isLocked', 'true');
+    // 清除密钥缓存，防止锁定期间密钥仍可用于解密
+    clearKeyCache();
     if (this.onLock) {
       this.onLock();
     }
