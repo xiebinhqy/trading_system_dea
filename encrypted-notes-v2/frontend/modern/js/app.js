@@ -6,7 +6,7 @@
 'use strict';
 
 import { getKeyHash, decrypt, encrypt } from "../../shared/crypto/index.js";
-import { API_BASE, loginUser, registerUser, resetPassword, fetchNotes, fetchCategories, saveNote as apiSave, deleteNote as apiDeleteNote, removeCategory as apiRemoveCategory, saveCategory as apiSaveCategory, fetchTrashNotes, restoreNote, permanentDeleteNote, clearTrash } from "../../shared/api/index.js";
+import { API_BASE, loginUser, registerUser, resetPassword, fetchNotes, fetchNotesPaginated, fetchCategories, saveNote as apiSave, deleteNote as apiDeleteNote, removeCategory as apiRemoveCategory, saveCategory as apiSaveCategory, fetchTrashNotes, restoreNote, permanentDeleteNote, clearTrash } from "../../shared/api/index.js";
 import { showVersionHistory, closeVersionHistory } from "./version-history.js";
 import { showRestoreDialog } from "./restore-dialog.js";
 import autoLockManager from "./auto-lock.js";
@@ -460,14 +460,15 @@ const DataLoader = {
     try {
       LoadingOverlay.show('正在请求数据', '正在从后端获取笔记和分类列表...');
       EventLogger.log('api', '请求笔记列表 (前端→后端 API)', '系统', '发送中');
-      const [notesRes, categoriesRes] = await Promise.all([fetchNotes(API_BASE, userId), fetchCategories(API_BASE, userId)]);
+      const [notesRes, categoriesRes] = await Promise.all([fetchNotesPaginated(API_BASE, userId, { page: 1, limit: 200, includeContent: false }), fetchCategories(API_BASE, userId)]);
       if (!notesRes.ok) throw new Error('获取笔记失败: ' + notesRes.status);
       if (!categoriesRes.ok) throw new Error('获取分类失败: ' + categoriesRes.status);
       EventLogger.log('api', '收到笔记/分类数据 (后端→前端)', '系统', '成功');
       EventLogger.log('sync', '数据到达前端，开始解密 (后端→前端传输完成)', '系统', '成功');
       LoadingOverlay.show('正在解密数据', '正在解密您的笔记内容...');
-      const rawNotes = await notesRes.json();
-      const rawCategories = await rawNotes && rawNotes.length >= 0 ? (await categoriesRes.json()) : await categoriesRes.json();
+      const notesData = await notesRes.json();
+      const rawNotes = notesData.notes || notesData || [];
+      const rawCategories = await categoriesRes.json();
       // 必须先解密分类再解密笔记，因为 decryptNotes 依赖 allCategories 做分类ID→名称映射
       allCategories = await this.decryptCategories(rawCategories);
       LoadingOverlay.show('正在解密笔记', `正在解密 ${rawNotes.length} 篇笔记...`);
