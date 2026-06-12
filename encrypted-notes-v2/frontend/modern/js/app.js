@@ -460,7 +460,7 @@ const DataLoader = {
     try {
       LoadingOverlay.show('正在请求数据', '正在从后端获取笔记和分类列表...');
       EventLogger.log('api', '请求笔记列表 (前端→后端 API)', '系统', '发送中');
-      const [notesRes, categoriesRes] = await Promise.all([fetchNotesPaginated(API_BASE, userId, { page: 1, limit: 200, includeContent: false }), fetchCategories(API_BASE, userId)]);
+      const [notesRes, categoriesRes] = await Promise.all([fetchNotes(API_BASE, userId), fetchCategories(API_BASE, userId)]);
       if (!notesRes.ok) throw new Error('获取笔记失败: ' + notesRes.status);
       if (!categoriesRes.ok) throw new Error('获取分类失败: ' + categoriesRes.status);
       EventLogger.log('api', '收到笔记/分类数据 (后端→前端)', '系统', '成功');
