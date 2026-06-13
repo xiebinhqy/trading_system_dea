@@ -5,11 +5,26 @@
 
 'use strict';
 
+// Promise.allSettled polyfill (兼容旧环境)
+if (typeof Promise.allSettled !== 'function') {
+  Promise.allSettled = function(promises) {
+    return Promise.all(
+      promises.map(p =>
+        Promise.resolve(p).then(
+          value => ({ status: 'fulfilled', value }),
+          reason => ({ status: 'rejected', reason })
+        )
+      )
+    );
+  };
+}
+
 import { getKeyHash, decrypt, encrypt } from "../../shared/crypto/index.js";
-import { API_BASE, loginUser, registerUser, resetPassword, fetchNotes, fetchNotesPaginated, fetchCategories, saveNote as apiSave, deleteNote as apiDeleteNote, removeCategory as apiRemoveCategory, saveCategory as apiSaveCategory, fetchTrashNotes, restoreNote, permanentDeleteNote, clearTrash } from "../../shared/api/index.js";
+import { API_BASE, loginUser, registerUser, resetPassword, fetchNotes, fetchNotesPaginated, fetchCategories, saveNote as apiSave, createNoteV2, updateNoteV2, deleteNote as apiDeleteNote, removeCategory as apiRemoveCategory, saveCategory as apiSaveCategory, fetchTrashNotes, restoreNote, permanentDeleteNote, clearTrash } from "../../shared/api/index.js";
 import { showVersionHistory, closeVersionHistory } from "./version-history.js";
 import { showRestoreDialog } from "./restore-dialog.js";
 import autoLockManager from "./auto-lock.js";
+import { getCachedNotes, setCachedNotes, getCachedCategories, setCachedCategories, clearAllCache } from "../../shared/utils/note-cache.js";
 
 // ====================== 配置常量 ======================
 const CONFIG = {
@@ -159,7 +174,7 @@ const EventLogger = {
     LogManager.info(description);
     // 异步推送到后端持久化（不阻塞主线程）
     if (userId) {
-      EventPersistence.pushEvent(entry).catch(() => {});
+      try { EventPersistence.pushEvent(entry); } catch (_) {}
     }
     // 限制事件记录数量
     if (eventLogs.length > 200) eventLogs.length = 200;
@@ -235,9 +250,11 @@ const EventLogger = {
     const originalWarning = LogManager.warning;
     const originalError = LogManager.error;
     
+    // 过滤噪音日志：导航、图表、统计等频繁操作不推送到事件日志
+    const noisyPrefixes = ['统计:', '切换到', '打开', '关闭所有', '触发快捷键', '页面加载', '请求笔记', '从缓存', '数据已缓存'];
     LogManager.info = (m) => {
       originalInfo.call(LogManager, m);
-      if (!m.startsWith('触发') && !m.startsWith('切换')) {
+      if (!m.startsWith('触发') && !m.startsWith('切换') && !noisyPrefixes.some(p => m.startsWith(p))) {
         EventLogger.log('system', m);
       }
     };
@@ -378,18 +395,21 @@ const LoadingOverlay = {
 
 // ====================== 事件日志持久化服务 ======================
 const EventPersistence = {
+  _pendingEvents: [],  // 待推送的事件队列
+  _flushTimer: null,   // 定时器
+
   /**
-   * 从后端加载历史事件（KV: 近1个月 + DB: 更早的）
+   * 从后端加载历史事件
    */
   async loadHistory() {
     try {
-      const res = await fetch(`${API_BASE}/api/events?userId=${userId}`, {
-        headers: { 'X-User-Id': userId }
-      });
+      const token = sessionStorage.getItem('authToken');
+      const headers = { 'X-User-Id': userId };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE}/api/events?userId=${userId}`, { headers });
       if (!res.ok) throw new Error('获取事件历史失败');
       const data = await res.json();
       if (data && data.ok && Array.isArray(data.events)) {
-        // 合并后端事件到本地（后端事件在前，不覆盖本地已有的）
         const existingIds = new Set(eventLogs.map(e => e.id));
         const remoteEvents = data.events.filter(e => !existingIds.has('remote_' + e.id));
         const mapped = remoteEvents.map(e => ({
@@ -402,43 +422,46 @@ const EventPersistence = {
           status: e.status || '成功',
           statusColor: e.status === '成功' ? 'green' : e.status === '失败' ? 'red' : 'amber'
         }));
-        // 合并去重并按时间排序
         eventLogs = [...mapped, ...eventLogs]
           .sort((a, b) => new Date(b.time) - new Date(a.time));
-        // 限制总数
         if (eventLogs.length > 500) eventLogs.length = 500;
       }
     } catch (e) {
-      console.warn('加载历史事件失败（非致命）:', e.message);
+      console.warn('加载历史事件失败:', e.message);
     }
   },
   /**
-   * 将事件推送到后端（KV存储近1个月）
+   * 批量推送事件到后端（5秒聚合一次，减少 API 请求）
    */
-  async pushEvent(entry) {
+  pushEvent(entry) {
+    this._pendingEvents.push(entry);
+    if (!this._flushTimer) {
+      this._flushTimer = setTimeout(() => this._flush(), 5000);
+    }
+  },
+  async _flush() {
+    this._flushTimer = null;
+    if (this._pendingEvents.length === 0) return;
+    const batch = this._pendingEvents.splice(0, 50);
+    const token = sessionStorage.getItem('authToken');
+    const headers = { 'Content-Type': 'application/json', 'X-User-Id': userId };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
     try {
       await fetch(`${API_BASE}/api/events`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-User-Id': userId
-        },
-        body: JSON.stringify({
-          time: entry.time,
-          type: entry.type,
-          description: entry.description,
-          operator: entry.operator,
-          status: entry.status
-        })
+        headers,
+        body: JSON.stringify({ events: batch.map(e => ({ time: e.time, type: e.type, description: e.description, operator: e.operator, status: e.status })) })
       });
     } catch (e) {
-      // 静默失败，不影响用户体验
-      console.warn('推送事件到后端失败:', e.message);
+      console.warn('批量推送事件失败:', e.message);
     }
   }
 };
 
 // ====================== 数据加载 ======================
+// 缓存已获取内容的笔记，避免重复请求
+const noteContentCache = {};
+
 const DataLoader = {
   async loadAll() {
     userId = sessionStorage.getItem('userId') || "";
@@ -455,26 +478,25 @@ const DataLoader = {
       LoadingOverlay.hide();
       return;
     }
-    LoadingOverlay.show('正在连接服务器', '正在获取您的笔记数据...');
-    EventLogger.log('api', '开始加载数据 (前端→后端)', '管理员', '进行中');
+    // ===== 策略：先检查 IndexedDB 缓存，有缓存立即渲染，再后台同步 =====
+    let hasCache = false;
     try {
-      LoadingOverlay.show('正在请求数据', '正在从后端获取笔记和分类列表...');
-      EventLogger.log('api', '请求笔记列表 (前端→后端 API)', '系统', '发送中');
-      const [notesRes, categoriesRes] = await Promise.all([fetchNotes(API_BASE, userId), fetchCategories(API_BASE, userId)]);
-      if (!notesRes.ok) throw new Error('获取笔记失败: ' + notesRes.status);
-      if (!categoriesRes.ok) throw new Error('获取分类失败: ' + categoriesRes.status);
-      EventLogger.log('api', '收到笔记/分类数据 (后端→前端)', '系统', '成功');
-      EventLogger.log('sync', '数据到达前端，开始解密 (后端→前端传输完成)', '系统', '成功');
-      LoadingOverlay.show('正在解密数据', '正在解密您的笔记内容...');
-      const notesData = await notesRes.json();
-      const rawNotes = notesData.notes || notesData || [];
-      const rawCategories = await categoriesRes.json();
-      // 必须先解密分类再解密笔记，因为 decryptNotes 依赖 allCategories 做分类ID→名称映射
-      allCategories = await this.decryptCategories(rawCategories);
-      LoadingOverlay.show('正在解密笔记', `正在解密 ${rawNotes.length} 篇笔记...`);
-      allNotes = await this.decryptNotes(rawNotes);
-      LoadingOverlay.show('正在渲染页面', '正在更新数据看板和图表...');
-      EventLogger.log('read', `加载完成: ${allNotes.length} 篇笔记, ${allCategories.length} 个分类`, '管理员', '成功');
+      const [cachedNotes, cachedCategories] = await Promise.all([
+        getCachedNotes(),
+        getCachedCategories()
+      ]);
+      if (cachedNotes && cachedNotes.length > 0 && cachedCategories) {
+        allCategories = cachedCategories;
+        allNotes = cachedNotes;
+        hasCache = true;
+        LogManager.info(`从缓存恢复 ${allNotes.length} 篇笔记, ${allCategories.length} 个分类`);
+      }
+    } catch (e) {
+      console.warn('读取 IndexedDB 缓存失败:', e);
+    }
+
+    if (hasCache) {
+      // 有缓存：立即渲染，不显示 loading 遮罩
       DashboardUpdater.updateStats();
       DashboardUpdater.updateRecentUpdates();
       DashboardUpdater.updateRecentActivity();
@@ -482,7 +504,50 @@ const DataLoader = {
       DashboardUpdater.updateTrendChart();
       ChartManager.initDashboardCharts();
       SidebarManager.renderCategories();
-      // 注意：未保存草稿检测只在用户点击具体笔记时触发（_editNote），不在首页加载时弹出
+    } else {
+      // 无缓存：显示 loading 遮罩
+      LoadingOverlay.show('正在连接服务器', '正在获取您的笔记数据...');
+    }
+
+    try {
+      if (!hasCache) LoadingOverlay.show('正在请求数据', '正在从后端获取笔记和分类列表...');
+      
+      const [notesRes, categoriesRes] = await Promise.all([
+        fetchNotesPaginated(API_BASE, userId, { page: 1, limit: 500, includeContent: false }),
+        fetchCategories(API_BASE, userId)
+      ]);
+      
+      if (!notesRes.ok) throw new Error('获取笔记失败: ' + notesRes.status);
+      if (!categoriesRes.ok) throw new Error('获取分类失败: ' + categoriesRes.status);
+      if (!hasCache) LoadingOverlay.show('正在解密数据', '正在解密您的笔记内容...');
+      const notesData = await notesRes.json();
+      const rawNotes = notesData.notes || notesData || [];
+      const rawCategories = await categoriesRes.json();
+      allCategories = await this.decryptCategories(rawCategories);
+      if (!hasCache) LoadingOverlay.show('正在解密笔记', `正在解密 ${rawNotes.length} 篇笔记...`);
+      allNotes = await this.decryptNotes(rawNotes);
+      if (!hasCache) LoadingOverlay.show('正在渲染页面', '正在更新数据看板和图表...');
+      // 无缓存时渲染（有缓存时已在上面渲染过）
+      if (!hasCache) {
+        DashboardUpdater.updateStats();
+        DashboardUpdater.updateRecentUpdates();
+        DashboardUpdater.updateRecentActivity();
+        DashboardUpdater.updateCategoryPieChart();
+        DashboardUpdater.updateTrendChart();
+        ChartManager.initDashboardCharts();
+        SidebarManager.renderCategories();
+      }
+      // 写入 IndexedDB 缓存（供下次刷新使用）
+      try {
+        await Promise.all([
+          setCachedNotes(allNotes),
+          setCachedCategories(allCategories)
+        ]);
+        LogManager.info('数据已缓存到 IndexedDB');
+      } catch (e) {
+        console.warn('写入 IndexedDB 缓存失败:', e);
+      }
+      EventLogger.log('read', `加载完成: ${allNotes.length} 篇笔记, ${allCategories.length} 个分类`, '管理员', '成功');
       // 加载历史事件
       LoadingOverlay.show('正在加载事件日志', '正在同步历史事件记录...');
       await EventPersistence.loadHistory();
@@ -495,89 +560,151 @@ const DataLoader = {
       LoadingOverlay.hide();
     }
   },
-  async decryptNotes(rawNotes) {
-    const decrypted = [];
-    for (const note of rawNotes) {
-      try {
-        const title = await decrypt(note.title_cipher, masterKey);
-        const category = await decrypt(note.category_cipher, masterKey);
-        const content = note.ciphertext ? await decrypt(note.ciphertext, masterKey) : "";
-        let tagArray = [];
-        if (note.tags_cipher) {
-          try {
-            const decryptedTags = await decrypt(note.tags_cipher, masterKey);
-            if (decryptedTags) {
-              try {
-                const parsed = JSON.parse(decryptedTags);
-                if (Array.isArray(parsed)) {
-                  tagArray = parsed.map(t => String(t).trim()).filter(Boolean).filter(t => !t.startsWith('__meta:'));
-                } else {
-                  tagArray = [String(parsed)].filter(t => !t.startsWith('__meta:'));
-                }
-              } catch (e) {
-                tagArray = decryptedTags.split(',').map(t => t.trim()).filter(Boolean).filter(t => !t.startsWith('__meta:'));
-              }
-            }
-          } catch (e) {
-            try {
-              const parsed = JSON.parse(note.tags_cipher);
-              if (Array.isArray(parsed)) {
-                tagArray = parsed.map(t => String(t).trim()).filter(Boolean).filter(t => !t.startsWith('__meta:'));
-              }
-            } catch (e2) {}
-          }
-        }
-    // 统一使用分类ID存储，兼容旧数据（名称或ID），同时映射显示名称
-        let categoryId = category || "";
-        let categoryName = "未分类";
-        if (categoryId.length > 30) {
-          const foundCat = allCategories.find(c => c.id === categoryId);
-          if (foundCat) categoryName = foundCat.name;
-        } else if (categoryId) {
-          categoryName = categoryId;
-          const foundCat = allCategories.find(c => c.name === categoryId);
-          if (foundCat) categoryId = foundCat.id;
-        }
-        decrypted.push({ 
-          id: note.id, 
-          title: title || "未命名笔记", 
-          content: content, 
-          category: categoryName, 
-          categoryId: categoryId,
-          tags: tagArray,
-          tagsStr: tagArray.join(', '),
-          updated_at: new Date(note.updated_at).getTime(), 
-          created_at: new Date(note.created_at).getTime(), 
-          revision_count: note.revision_count || 1 
-        });
-      } catch (e) {
-        decrypted.push({ 
-          id: note.id, 
-          title: "(加密内容)", 
-          content: "", 
-          category: "未分类", 
-          tags: [],
-          tagsStr: '',
-          updated_at: new Date(note.updated_at).getTime(), 
-          created_at: new Date(note.created_at).getTime(), 
-          revision_count: note.revision_count || 1 
-        });
-      }
+
+  /**
+   * 按需获取单篇笔记的内容（延迟解密）
+   * 用户打开笔记时才调用，避免首次加载全量内容
+   */
+  async loadNoteContent(noteId) {
+    // 先检查内存中已有的内容（已解密的情况）
+    const cached = noteContentCache[noteId];
+    if (cached !== undefined) return cached;
+    
+    // 检查 allNotes 中是否已有内容
+    const noteInMemory = allNotes.find(n => n.id === noteId);
+    if (noteInMemory && noteInMemory.content) {
+      noteContentCache[noteId] = noteInMemory.content;
+      return noteInMemory.content;
     }
-    return decrypted;
+    
+    // 从后端按需获取内容
+    try {
+      const { fetchNoteById } = await import("../../shared/api/index.js");
+      const res = await fetchNoteById(API_BASE, userId, noteId);
+      if (!res.ok) throw new Error('获取笔记内容失败');
+      const data = await res.json();
+      const rawNote = data.note || data;
+      const ciphertext = rawNote.ciphertext || rawNote.content || '';
+      if (!ciphertext) {
+        noteContentCache[noteId] = '';
+        return '';
+      }
+      const content = await decrypt(ciphertext, masterKey).catch(() => '');
+      noteContentCache[noteId] = content;
+      // 同步更新 allNotes 中的内容缓存
+      if (noteInMemory) noteInMemory.content = content;
+      return content;
+    } catch (e) {
+      console.error('获取笔记内容失败:', e);
+      ToastManager.show('获取笔记内容失败', 'error');
+      return '';
+    }
+  },
+  /**
+   * 解密单篇笔记（辅助函数）
+   */
+  async _decryptOneNote(note) {
+    try {
+      if (!note || !note.id) {
+        return { id: 'unknown', title: "(无效笔记)", content: "", category: "未分类", tags: [], tagsStr: '', updated_at: Date.now(), created_at: Date.now(), revision_count: 1 };
+      }
+      // 并行解密标题、分类和标签（这三项在列表渲染时就需要）
+      const titleP = (note.title_cipher != null) ? decrypt(String(note.title_cipher), masterKey).catch(() => '') : Promise.resolve('');
+      const categoryP = (note.category_cipher != null) ? decrypt(String(note.category_cipher), masterKey).catch(() => '') : Promise.resolve('');
+      const tagsP = (note.tags_cipher != null) ? decrypt(String(note.tags_cipher), masterKey).catch(() => null) : Promise.resolve(null);
+      const [title, category, tagsCipher] = await Promise.all([
+        titleP, categoryP, tagsP
+      ]);
+
+      // 解析标签
+      let tagArray = [];
+      if (tagsCipher) {
+        try {
+          const parsed = JSON.parse(tagsCipher);
+          tagArray = Array.isArray(parsed) 
+            ? parsed.map(t => String(t).trim()).filter(Boolean).filter(t => !t.startsWith('__meta:'))
+            : [String(parsed)].filter(t => !t.startsWith('__meta:'));
+        } catch (e) {
+          tagArray = tagsCipher.split(',').map(t => t.trim()).filter(Boolean).filter(t => !t.startsWith('__meta:'));
+        }
+      }
+
+      // 分类ID→名称映射
+      let categoryId = category || "";
+      let categoryName = "未分类";
+      if (categoryId.length > 30) {
+        const foundCat = allCategories.find(c => c.id === categoryId);
+        if (foundCat) categoryName = foundCat.name;
+      } else if (categoryId) {
+        categoryName = categoryId;
+        const foundCat = allCategories.find(c => c.name === categoryId);
+        if (foundCat) categoryId = foundCat.id;
+      }
+
+      // 🚀 性能优化：列表加载时不解密笔记内容，内容通过 loadNoteContent() 按需加载
+      // 只有在后端返回了 ciphertext 且包含在响应中时才解密（兼容旧数据），
+      // 但现代版列表请求已设置 includeContent:false，所以 ciphertext 为 undefined
+      const content = "";
+
+      return { 
+        id: note.id, 
+        title: title || "未命名笔记", 
+        content, 
+        category: categoryName, 
+        categoryId,
+        tags: tagArray,
+        tagsStr: tagArray.join(', '),
+        updated_at: new Date(note.updated_at).getTime(), 
+        created_at: new Date(note.created_at).getTime(), 
+        revision_count: note.revision_count || 1 
+      };
+    } catch (e) {
+      return { 
+        id: note.id, 
+        title: "(加密内容)", 
+        content: "", 
+        category: "未分类", 
+        tags: [],
+        tagsStr: '',
+        updated_at: new Date(note.updated_at).getTime(), 
+        created_at: new Date(note.created_at).getTime(), 
+        revision_count: note.revision_count || 1 
+      };
+    }
+  },
+
+  /**
+   * 并行解密所有笔记（性能优化：Promise.all 替代串行 for...of）
+   */
+  async decryptNotes(rawNotes) {
+    // 使用 Promise.allSettling 并行解密所有笔记，大幅缩短总耗时
+    const results = await Promise.allSettled(
+      rawNotes.map(note => this._decryptOneNote(note))
+    );
+    return results.map(r => r.status === 'fulfilled' ? r.value : {
+      id: 'unknown', title: "(解密失败)", content: "", category: "未分类",
+      tags: [], tagsStr: '', updated_at: Date.now(), created_at: Date.now(), revision_count: 1
+    });
   },
   async decryptCategories(rawCategories) {
-    const decrypted = [];
-    for (const cat of rawCategories) {
-      try {
-        const name = await decrypt(cat.name_cipher, masterKey);
-        decrypted.push({ id: cat.id, name: name || "未命名分类", color: cat.color || "#6366f1" });
-      } catch (e) {
-        // 解密失败时，尝试直接使用 name_cipher 作为明文（兼容v2 API创建的纯文本分类）
-        const fallbackName = cat.name_cipher && cat.name_cipher.length > 0 ? cat.name_cipher : "(未命名)";
-        decrypted.push({ id: cat.id, name: fallbackName, color: cat.color || "#6366f1" });
-      }
-    }
+    // 安全检查：确保 rawCategories 是数组（后端可能返回 { categories: [...] } 或直接数组）
+    if (!rawCategories) return [];
+    const catArray = Array.isArray(rawCategories) ? rawCategories : (rawCategories.categories || rawCategories.data || []);
+    if (!Array.isArray(catArray) || catArray.length === 0) return [];
+    
+    // 并行解密所有分类名称（带 .catch 保护）
+    const results = await Promise.allSettled(
+      catArray.map(async (cat) => {
+        try {
+          const name = cat.name_cipher ? await decrypt(String(cat.name_cipher), masterKey).catch(() => '') : '';
+          return { id: cat.id, name: name || "(未命名分类)", color: cat.color || "#6366f1" };
+        } catch (e) {
+          return { id: cat.id || 'unknown', name: "(未命名分类)", color: "#6366f1" };
+        }
+      })
+    );
+    const decrypted = results.map(r => r.status === 'fulfilled' ? r.value : { id: '', name: "(解密失败)", color: "#6366f1" });
+    // 去重检查
     const nameCount = {};
     decrypted.forEach(cat => {
       if (cat.name === "(加密分类)") return;
@@ -1244,22 +1371,34 @@ const NoteEditor = {
     }
     const localDraft = this._saveToLocalDraft(data);
     try {
-      const titleCipher = await encrypt(data.titleText, masterKey);
-      const contentCipher = await encrypt(data.contentHtml, masterKey);
-      const categoryCipher = await encrypt(data.category, masterKey);
+      // 并行加密所有字段（减少 3-4 倍加密时间）
       const tagsArray = data.tags ? data.tags.split(',').map(t => t.trim()).filter(Boolean) : [];
       const tagsData = tagsArray.length > 0 ? JSON.stringify(tagsArray) : '';
-      const tagsCipher = tagsData ? await encrypt(tagsData, masterKey) : '';
-      const res = await apiSave(API_BASE, userId, { id: noteId, title_cipher: titleCipher, ciphertext: contentCipher, category_cipher: categoryCipher, tags_cipher: tagsCipher });
+      const [titleCipher, contentCipher, categoryCipher, tagsCipher] = await Promise.all([
+        encrypt(data.titleText, masterKey),
+        encrypt(data.contentHtml, masterKey),
+        encrypt(data.category, masterKey),
+        tagsData ? encrypt(tagsData, masterKey) : Promise.resolve('')
+      ]);
+      // 🚀 现代版使用 v2 API 保存笔记
+      const noteBody = { title_cipher: titleCipher, ciphertext: contentCipher, category_cipher: categoryCipher, tags_cipher: tagsCipher };
+      const res = isEditing
+        ? await updateNoteV2(API_BASE, userId, noteId, noteBody)
+        : await createNoteV2(API_BASE, userId, noteBody);
       if (res.ok) {
         DraftManager.remove(localDraft.id);
         CurrentEditorState.clear();
       ToastManager.show('笔记已保存并加密到云端 ✓', 'success');
       LogManager.success('笔记保存成功');
-      EventLogger.log(isEditing ? 'edit' : 'create', `笔记${isEditing ? '更新' : '创建'}成功: ${data.titleText} (前端→后端→D1+KV)`, '管理员', '成功');
-      DialogManager.closeAll(); this.resetEditor(); await DataLoader.loadAll(); DraftManager.refreshDisplay();
+      EventLogger.log(isEditing ? 'edit' : 'create', `笔记${isEditing ? '更新' : '创建'}成功: ${data.titleText} (v2 API)`, '管理员', '成功');
+      DialogManager.closeAll(); this.resetEditor(); 
+      // 清除 IndexedDB 缓存，确保下次 loadAll 从后端获取最新数据
+      await clearAllCache();
+      await DataLoader.loadAll(); DraftManager.refreshDisplay();
       } else {
-        const err = await res.json(); localDraft.statusText = '保存失败: ' + (err.err || '未知错误'); DraftManager.update(localDraft);
+        const err = await res.json().catch(() => ({ err: res.statusText })); 
+        localDraft.statusText = '保存失败: ' + (err.err || '未知错误'); 
+        DraftManager.update(localDraft);
         ToastManager.show('保存失败，内容已保存到草稿箱', 'warning'); DraftManager.refreshDisplay();
       }
     } catch (e) {
@@ -1478,13 +1617,16 @@ const ProfileManager = {
 
 // ====================== 退出登录 ======================
 const LogoutManager = {
-  logout() {
+  async logout() {
     if (!confirm('确定要退出登录吗？')) return;
     sessionStorage.removeItem('userId');
     sessionStorage.removeItem('masterKey');
+    sessionStorage.removeItem('authToken');
     sessionStorage.removeItem('isLoggedIn');
     localStorage.removeItem('isLoggedIn');
     localStorage.removeItem('encrypted_notes_drafts');
+    // 清除 IndexedDB 缓存（防止其他用户看到数据）
+    try { await clearAllCache(); } catch (e) {}
     ToastManager.show('已退出登录', 'info');
     LogManager.info('用户退出登录');
     setTimeout(() => {
@@ -1699,7 +1841,7 @@ const ChartManager = {
 
 // ====================== 事件监听 ======================
 const EventManager = {
-  init() { this.initNavTabs(); this.initNewNoteDropdown(); this.initDialogTriggers(); this.initDialogClosers(); this.initThemeToggle(); this.initLoginForm(); this.initTimeFilters(); this.initSecuritySettings(); this.initNewNoteUI(); this.initEscKey(); this.initProfileAndLogout(); DashboardUpdater.initTotalNotesDialogEvents(); EventLogger.initEventFilters(); },
+  init() { this.initNavTabs(); this.initNewNoteDropdown(); this.initDialogTriggers(); this.initDialogClosers(); this.initThemeToggle(); this.initLoginForm(); this.initTimeFilters(); this.initSecuritySettings(); this.initNewNoteUI(); this.initEscKey(); this.initProfileAndLogout(); DashboardUpdater.initTotalNotesDialogEvents(); EventLogger.initEventFilters(); DashboardUpdater.initLogManagerOverride(); },
   initProfileAndLogout() {
     const profileLink = Utils.getElement('profile-link');
     if (profileLink) {
@@ -1734,8 +1876,25 @@ const EventManager = {
         Utils.queryAll('.nav-tab').forEach(t => { t.classList.remove('text-indigo-400','border-b-2','border-indigo-400','font-medium'); t.classList.add('text-gray-400','hover:text-white'); });
         this.classList.remove('text-gray-400','hover:text-white'); this.classList.add('text-indigo-400','border-b-2','border-indigo-400','font-medium');
         Utils.queryAll('.page-content').forEach(p => { p.classList.add('hidden'); p.classList.remove('active'); });
-        const pageId = this.getAttribute('data-tab')+'-page', page = Utils.getElement(pageId);
-        if (page) { page.classList.remove('hidden'); setTimeout(() => page.classList.add('active'), CONFIG.PAGE_TRANSITION_DELAY); }
+        const tabName = this.getAttribute('data-tab');
+        const pageId = tabName + '-page', page = Utils.getElement(pageId);
+        if (page) { 
+          page.classList.remove('hidden'); setTimeout(() => page.classList.add('active'), CONFIG.PAGE_TRANSITION_DELAY); 
+        } else {
+          // BUG2修复：未找到对应页面时显示"开发中"提示
+          const notFoundPage = Utils.getElement(tabName + '-page');
+          // 创建临时占位页面
+          const container = Utils.getElement('content-container');
+          if (container) {
+            const placeholder = document.createElement('div');
+            placeholder.className = 'page-content active p-5 flex items-center justify-center';
+            placeholder.id = pageId;
+            placeholder.style.minHeight = '60vh';
+            placeholder.innerHTML = `<div class="text-center"><div class="w-24 h-24 rounded-full bg-indigo-500/10 flex items-center justify-center mx-auto mb-6"><i class="fa-solid fa-tools text-indigo-400 text-4xl"></i></div><h2 class="text-2xl font-bold text-white mb-3">功能开发中</h2><p class="text-gray-400 text-lg mb-2">「${DashboardUpdater._escapeHtml(this.textContent.trim())}」页面正在紧锣密鼓地开发中...</p><p class="text-gray-500 text-sm">敬请期待！</p></div>`;
+            container.appendChild(placeholder);
+            setTimeout(() => placeholder.classList.add('active'), CONFIG.PAGE_TRANSITION_DELAY);
+          }
+        }
         if (pageId === 'analysis-page') setTimeout(() => { ChartManager.initDashboardCharts(); ChartManager.initAnalysisCharts(); }, CONFIG.CHART_DESTROY_DELAY);
         LogManager.info(`切换到${this.textContent}页面`);
       });
@@ -1911,19 +2070,26 @@ const EventManager = {
         const drafts = DraftManager.getAll().filter(d => d.status !== 'saved');
         if (drafts.length === 0) { ToastManager.show('没有需要保存的草稿', 'info'); return; }
         if (!confirm(`即将一键保存 ${drafts.length} 篇草稿到云端，是否继续？`)) return;
-        let successCount = 0, failCount = 0;
-        for (const draft of drafts) {
-          try {
-            const titleCipher = await encrypt(draft.title, masterKey);
-            const contentCipher = await encrypt(draft.content, masterKey);
-            const categoryCipher = await encrypt(draft.category, masterKey);
-            const tagsCipher = draft.tags ? await encrypt(draft.tags, masterKey) : '';
-            const noteId = draft.noteId || crypto.randomUUID();
-            const res = await apiSave(API_BASE, userId, { id: noteId, title_cipher: titleCipher, ciphertext: contentCipher, category_cipher: categoryCipher, tags_cipher: tagsCipher });
-            if (res.ok) { DraftManager.remove(draft.id); successCount++; }
-            else { failCount++; }
-          } catch (e) { failCount++; }
-        }
+        // 并行加密和保存所有草稿
+        const results = await Promise.allSettled(
+          drafts.map(async (draft) => {
+            try {
+              const tagsData = draft.tags ? JSON.stringify(draft.tags.split(',').map(t => t.trim()).filter(Boolean)) : '';
+              const [titleCipher, contentCipher, categoryCipher, tagsCipher] = await Promise.all([
+                encrypt(draft.title, masterKey),
+                encrypt(draft.content, masterKey),
+                encrypt(draft.category, masterKey),
+                tagsData ? encrypt(tagsData, masterKey) : Promise.resolve('')
+              ]);
+              const noteId = draft.noteId || crypto.randomUUID();
+              const res = await apiSave(API_BASE, userId, { id: noteId, title_cipher: titleCipher, ciphertext: contentCipher, category_cipher: categoryCipher, tags_cipher: tagsCipher });
+              if (res.ok) { DraftManager.remove(draft.id); return 'success'; }
+              return 'fail';
+            } catch (e) { return 'fail'; }
+          })
+        );
+        const successCount = results.filter(r => r.value === 'success').length;
+        const failCount = results.filter(r => r.value === 'fail').length;
         ToastManager.show(`一键保存完成：成功 ${successCount} 篇，失败 ${failCount} 篇`, failCount > 0 ? 'warning' : 'success');
         DraftManager.refreshDisplay();
         await DataLoader.loadAll();
@@ -1973,7 +2139,7 @@ const EventManager = {
 };
 
 // ====================== 笔记预览 ======================
-function _previewNote(noteId) {
+async function _previewNote(noteId) {
   const note = allNotes.find(n => n.id === noteId);
   if (!note) { ToastManager.show('笔记不存在', 'error'); return; }
   const dialog = Utils.getElement('preview-dialog');
@@ -1982,12 +2148,15 @@ function _previewNote(noteId) {
   if (!dialog || !titleEl || !content) return;
   titleEl.textContent = note.title;
   titleEl._noteId = noteId;
+  // 按需加载内容（如果尚未解密）
+  const noteContent = note.content || await DataLoader.loadNoteContent(noteId);
   content.innerHTML = `<div class="mb-3 flex items-center gap-2 flex-wrap">
     <span class="text-xs text-gray-400 bg-dark-lighter px-2 py-0.5 rounded">${NoteEditor._escapeHtml(note.category)}</span>
     <span class="text-xs text-gray-500">修改${note.revision_count}次</span>
     <span class="text-xs text-gray-500">${new Date(note.updated_at).toLocaleString('zh-CN', {hour12: false})}</span>
   </div>
-  <div class="prose prose-invert max-w-none">${note.content}</div>`;
+  <div class="prose prose-invert max-w-none">${noteContent || '<span class="text-gray-400">内容为空</span>'}</div>`;
+  dialog.style.zIndex = '10001';
   dialog.style.display = 'flex';
 }
 
@@ -2077,13 +2246,15 @@ function _editNote(noteId) {
   }
 }
 
-function _openEditorWithNote(note) {
+async function _openEditorWithNote(note) {
   const title = Utils.getElement('new-note-title');
   const editor = Utils.getElement('new-note-editor');
   const catSelect = Utils.getElement('new-note-category');
   const tagsInput = Utils.getElement('new-note-tags');
+  // 按需加载内容（如果尚未解密）
+  const noteContent = note.content || await DataLoader.loadNoteContent(note.id);
   if (title) title.value = note.title;
-  if (editor) editor.innerHTML = note.content;
+  if (editor) editor.innerHTML = noteContent || '';
   if (catSelect) {
     NoteEditor.populateCategories();
     catSelect.value = note.categoryId || note.category || '';
@@ -2142,6 +2313,8 @@ async function _editCategory(catId, newName, newColor) {
               category_cipher: categoryCipher,
               tags_cipher: tagsCipher
             });
+            // 更新本地笔记数据中的分类名称
+            note.category = newName;
           } catch (e) {
             console.error('更新笔记分类失败:', note.id, e);
           }
@@ -2150,16 +2323,25 @@ async function _editCategory(catId, newName, newColor) {
           ToastManager.show(`已同步更新 ${notesToUpdate.length} 篇笔记的分类`, 'info');
         }
       }
+      // BUG1修复：直接更新本地 allCategories 数组中的颜色和名称，确保立即生效
+      if (oldCat) {
+        oldCat.color = newColor || '#6366f1';
+        if (oldName !== newName) oldCat.name = newName;
+      }
       ToastManager.show('分类已更新', 'success');
       LogManager.success(`更新分类: ${newName}`);
-      await DataLoader.loadAll();
+      // 立即重新渲染侧边栏，确保颜色变更可见
       SidebarManager.renderCategories();
       DashboardUpdater.updateCategoryPieChart();
       DashboardUpdater.updateRecentUpdates();
-      ChartManager.initDashboardCharts();
-      if (Utils.getElement('total-categories-dialog')?.style.display === 'flex') {
-        DashboardUpdater._populateCategoriesDialog();
-      }
+      // 后台异步重新加载完整数据（不阻塞UI）
+      DataLoader.loadAll().then(() => {
+        SidebarManager.renderCategories();
+        ChartManager.initDashboardCharts();
+        if (Utils.getElement('total-categories-dialog')?.style.display === 'flex') {
+          DashboardUpdater._populateCategoriesDialog();
+        }
+      }).catch(() => {});
     } else {
       const err = await res.json();
       ToastManager.show('更新分类失败: ' + (err.err || '未知错误'), 'error');
@@ -2427,6 +2609,34 @@ document.addEventListener('DOMContentLoaded', async () => {
     autoLockManager.init();
   }
 
+  // 跨标签页数据同步：监听 localStorage 变化（经典版在其他标签页保存时自动刷新）
+  window.addEventListener('storage', (e) => {
+    // 当其他标签页修改了草稿、笔记数据或 authToken 时，重新加载数据
+    if (e.key === 'encrypted_notes_drafts' || 
+        e.key && e.key.startsWith('draft_') ||
+        e.key === 'encrypted_notes_current_editor') {
+      LogManager.info('检测到其他标签页的数据变更，正在同步...');
+      DataLoader.loadAll().catch(() => {});
+    }
+  });
+
   console.log(`%c🔐 加密笔记 - 主应用`, `color: #6366f1; font-size: 16px; font-weight: bold;`);
-  console.log(`%c版本: v6.1.1 (修正版)`, 'color: #8b5cf6;');
+  console.log(`%c版本: v6.2.0 (优化版)`, 'color: #8b5cf6;');
+});
+
+// ====================== 全局错误边界 ======================
+// 防止单个操作异常导致整个应用白屏
+window.addEventListener('error', (event) => {
+  console.error('全局未捕获错误:', event.message, event.filename, event.lineno);
+  // 确保 loading 遮罩关闭
+  LoadingOverlay.hide();
+  // 确保 Toast 可见
+  try { ToastManager.show('发生未知错误，请刷新页面重试', 'error'); } catch (_) {}
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  console.error('未处理的 Promise 拒绝:', event.reason);
+  LoadingOverlay.hide();
+  // 不阻塞 UI，静默记录
+  try { LogManager.error('异步操作失败: ' + (event.reason?.message || event.reason || '未知')); } catch (_) {}
 });

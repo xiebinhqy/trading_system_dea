@@ -26,6 +26,33 @@ const getApiBase = () => {
 };
 export const API_BASE = getApiBase();
 
+/**
+ * 构建 API 请求的认证头
+ * 同时发送 JWT Token（新）和 X-User-Id（向后兼容）
+ * @param {string} userId - 用户 ID
+ * @returns {Object} Headers 对象
+ */
+export function getAuthHeaders(userId) {
+  const headers = { 'X-User-Id': userId || '' };
+  const token = sessionStorage.getItem('authToken');
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+/**
+ * 构建带 Content-Type 的认证头
+ * @param {string} userId - 用户 ID
+ * @returns {Object} Headers 对象
+ */
+export function getAuthHeadersWithContentType(userId) {
+  return {
+    'Content-Type': 'application/json',
+    ...getAuthHeaders(userId)
+  };
+}
+
 // 导出所有用户认证 API
 export {
   loginUser,
@@ -39,7 +66,9 @@ export {
   fetchNotes,
   fetchNotesPaginated,    // v2 分页获取
   fetchNoteById,          // v2 获取单条
-  saveNote,
+  saveNote,               // v1 兼容（经典版）
+  createNoteV2,           // v2 创建（现代版）
+  updateNoteV2,           // v2 更新（现代版）
   deleteNote,
   batchDeleteNotes,
   // 回收站
