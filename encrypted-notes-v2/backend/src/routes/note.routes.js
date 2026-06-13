@@ -86,7 +86,8 @@ const handleGetNotes = async (env, userId, url) => {
       hasMore: result.hasMore
     }, env);
   } catch (error) {
-    return jsonError("获取笔记列表失败", 500, env);
+    console.error("[NOTE ROUTE] 获取笔记列表失败:", error.message, error.stack);
+    return jsonError("获取笔记列表失败: " + (error.message || "未知错误"), 500, env);
   }
 };
 
@@ -114,9 +115,10 @@ const handleGetNote = async (env, noteId, userId) => {
  */
 const handleCreateNote = async (env, userId, body) => {
   try {
-    const { title_cipher, ciphertext, category_cipher, tags_cipher } = body;
-    const result = await noteService.createNote(env, userId, title_cipher, ciphertext, category_cipher);
-    return jsonSuccess(result, env, 201);
+    const { id, title_cipher, ciphertext, category_cipher, tags_cipher } = body;
+    const noteId = id || crypto.randomUUID();
+    const result = await noteService.createNote(env, userId, noteId, title_cipher, ciphertext, category_cipher, tags_cipher);
+    return jsonSuccess({ id: noteId, success: true }, env, 201);
   } catch (error) {
     return jsonError("创建笔记失败", 500, env);
   }

@@ -192,21 +192,33 @@ export const cleanupOldVersions = async (env, noteId, userId, keepCount = 50) =>
  */
 async function ensureTableExists(DB) {
   try {
+    // 创建表（如果不存在）
     await DB.prepare(`
       CREATE TABLE IF NOT EXISTS note_versions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         note_id TEXT NOT NULL,
         user_id TEXT NOT NULL,
         version_number INTEGER NOT NULL DEFAULT 1,
-        title TEXT DEFAULT '',
-        content TEXT DEFAULT '',
-        category TEXT DEFAULT '',
-        tags TEXT DEFAULT '',
+        title_cipher TEXT DEFAULT '',
+        ciphertext TEXT DEFAULT '',
+        category_cipher TEXT DEFAULT '',
+        tags_cipher TEXT DEFAULT '',
         content_hash TEXT DEFAULT '',
         version_label TEXT DEFAULT '',
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `).run();
+
+    // TODO: 如果表已存在但缺少新列，尝试添加（静默忽略已存在的列）
+    const newColumns = [
+      "ALTER TABLE note_versions ADD COLUMN title TEXT DEFAULT ''",
+      "ALTER TABLE note_versions ADD COLUMN content TEXT DEFAULT ''",
+      "ALTER TABLE note_versions ADD COLUMN category TEXT DEFAULT ''",
+      "ALTER TABLE note_versions ADD COLUMN tags TEXT DEFAULT ''"
+    ];
+    for (const sql of newColumns) {
+      try { await DB.prepare(sql).run(); } catch (_) {}
+    }
 
     // 创建索引
     try {
