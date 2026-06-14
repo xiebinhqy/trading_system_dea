@@ -1406,7 +1406,8 @@ const NoteEditor = {
         tagsData ? encrypt(tagsData, masterKey) : Promise.resolve('')
       ]);
       // 🚀 现代版使用 v2 API 保存笔记
-      const noteBody = { title_cipher: titleCipher, ciphertext: contentCipher, category_cipher: categoryCipher, tags_cipher: tagsCipher };
+      // 创建时必须传递 id（后端需要 id 来 INSERT）
+      const noteBody = { id: noteId, title_cipher: titleCipher, ciphertext: contentCipher, category_cipher: categoryCipher, tags_cipher: tagsCipher };
       const res = isEditing
         ? await updateNoteV2(API_BASE, userId, noteId, noteBody)
         : await createNoteV2(API_BASE, userId, noteBody);
