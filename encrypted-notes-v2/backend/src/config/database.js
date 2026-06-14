@@ -1,47 +1,68 @@
-// database.js v3.0.0
+// database.js v4.0.0
 /**
  * 数据库连接配置
- * 从原始 worker.js 提取的 D1 数据库初始化逻辑
  * 
- * v3.0.0 新增：启动时自动检测并应用缺失的数据库迁移
+ * v4.0.0 新增：
+ * - KV 持久化迁移版本记录，冷启动跳过 PRAGMA 查询
+ * - 迁移版本常量，后续只需递增版本号
  */
+
+const MIGRATION_VERSION_KEY = 'db_migration_version';
+const CURRENT_MIGRATION_VERSION = 9; // 当前迁移版本号（递增此值触发迁移）
+// v9: 添加 categories.name 列自动迁移 + 列名统一
 
 /**
  * 获取 D1 数据库实例
- * 在 Cloudflare Workers 环境中，env.DB 由 wrangler.toml 绑定注入
  * @param {Object} env - Workers 环境变量
- * @returns {D1Database} D1 数据库实例
+ * @returns {D1Database}
  */
-export const getDB = (env) => {
-  return env.DB;
-};
+export const getDB = (env) => env.DB;
 
 // ==============================================
 // 自动迁移：确保数据库 schema 最新
 // ==============================================
 
-/**
- * 启动时自动检测并应用缺失的数据库迁移
- * 解决本地开发/部署时迁移未执行的问题
- * 
- * 检测逻辑：
- * 1. 用 PRAGMA table_info 检查列是否存在
- * 2. 如果缺失，执行 ALTER TABLE ADD COLUMN
- * 3. 结果缓存，同一环境只检测一次
- */
 const _migrationCache = new Map();
 const _migrationPromises = new Map();
 
+/** 尝试从 KV 获取缓存的迁移版本 */
+async function _getCachedMigrationVersion(env) {
+  try {
+    if (env.NOTES_CACHE) {
+      const version = await env.NOTES_CACHE.get(MIGRATION_VERSION_KEY);
+      if (version !== null) return parseInt(version, 10);
+    }
+  } catch (_) {}
+  return 0;
+}
+
+/** 将迁移版本写入 KV */
+async function _setCachedMigrationVersion(env, version) {
+  try {
+    if (env.NOTES_CACHE) {
+      await env.NOTES_CACHE.put(MIGRATION_VERSION_KEY, String(version), { expirationTtl: 86400 * 365 });
+    }
+  } catch (_) {}
+}
+
 export const ensureMigrations = async (env) => {
   const cacheKey = env.ENVIRONMENT || 'default';
+
+  // 1. 内存缓存优先
   if (_migrationCache.has(cacheKey)) return;
-  
-  // 如果迁移正在进行中，等待它完成
+
+  // 2. KV 持久缓存：如果迁移版本匹配，直接跳过
+  const kvVersion = await _getCachedMigrationVersion(env);
+  if (kvVersion >= CURRENT_MIGRATION_VERSION) {
+    _migrationCache.set(cacheKey, true);
+    return;
+  }
+
+  // 3. 防止并发执行
   if (_migrationPromises.has(cacheKey)) {
     return _migrationPromises.get(cacheKey);
   }
 
-  // 创建迁移 Promise 并缓存（防止并发执行）
   const migrationPromise = _runMigrations(env, cacheKey);
   _migrationPromises.set(cacheKey, migrationPromise);
   return migrationPromise;
@@ -54,6 +75,98 @@ async function _runMigrations(env, cacheKey) {
     // 1. 检查 notes 表的列信息
     const columns = await DB.prepare("PRAGMA table_info(notes)").all();
     const columnNames = (columns.results || []).map(c => c.name);
+
+    // 1a0. 检查 categories 表的列信息（确保 name 列存在）
+    try {
+      const catColumns = await DB.prepare("PRAGMA table_info(categories)").all();
+      const catColumnNames = (catColumns.results || []).map(c => c.name);
+      
+      // 如果只有 name_cipher 没有 name，添加 name 列并同步数据
+      if (!catColumnNames.includes('name') && catColumnNames.includes('name_cipher')) {
+        console.log("[DB Migration] 添加 categories.name 列...");
+        await DB.prepare("ALTER TABLE categories ADD COLUMN name TEXT DEFAULT ''").run();
+        await DB.prepare("UPDATE categories SET name = name_cipher WHERE name = '' AND name_cipher IS NOT NULL AND name_cipher != ''").run();
+        console.log("[DB Migration] categories.name 列已添加并同步数据");
+      }
+      // 确保 color 列存在
+      if (!catColumnNames.includes('color')) {
+        console.log("[DB Migration] 添加 categories.color 列...");
+        await DB.prepare("ALTER TABLE categories ADD COLUMN color TEXT DEFAULT ''").run();
+        console.log("[DB Migration] categories.color 列已添加");
+      }
+    } catch (e) {
+      console.warn("[DB Migration] 检查 categories 表失败:", e.message);
+    }
+
+    // 1a. v1→v2 表结构升级：添加缺失的 v2 列
+    const v2NoteColumns = ['title', 'content', 'category', 'tags'];
+    for (const col of v2NoteColumns) {
+      if (!columnNames.includes(col)) {
+        console.log(`[DB Migration] 添加 ${col} 列...`);
+        await DB.prepare(`ALTER TABLE notes ADD COLUMN ${col} TEXT DEFAULT ''`).run();
+        console.log(`[DB Migration] ${col} 列已添加`);
+      }
+    }
+
+    // 1a2. v1→v2 数据同步：将 v1 列数据复制到 v2 列（如果 v2 列为空）
+    if (columnNames.includes('title_cipher')) {
+      console.log("[DB Migration] 同步 v1→v2 数据...");
+      const v1ToV2Map = [
+        { v1: 'title_cipher', v2: 'title' },
+        { v1: 'ciphertext', v2: 'content' },
+        { v1: 'category_cipher', v2: 'category' },
+        { v1: 'tags_cipher', v2: 'tags' }
+      ];
+      for (const mapping of v1ToV2Map) {
+        if (columnNames.includes(mapping.v2)) {
+          await DB.prepare(
+            `UPDATE notes SET ${mapping.v2} = ${mapping.v1} WHERE (${mapping.v2} IS NULL OR ${mapping.v2} = '') AND ${mapping.v1} IS NOT NULL AND ${mapping.v1} != ''`
+          ).run();
+        }
+      }
+      console.log("[DB Migration] v1→v2 数据同步完成");
+    }
+
+    // 1b. 确保 user_settings 表存在
+    console.log("[DB Migration] 检查 user_settings 表...");
+    await DB.prepare(`CREATE TABLE IF NOT EXISTS user_settings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      settings TEXT NOT NULL DEFAULT '{}',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(user_id)
+    )`).run();
+
+    // 1b2. 检查 user_settings 表的列，添加缺失的设置列
+    try {
+      const settingsColumns = await DB.prepare("PRAGMA table_info(user_settings)").all();
+      const settingsColumnNames = (settingsColumns.results || []).map(c => c.name);
+      if (!settingsColumnNames.includes('settings')) {
+        console.log("[DB Migration] user_settings 表缺少 settings 列，正在添加...");
+        await DB.prepare("ALTER TABLE user_settings ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'").run();
+        console.log("[DB Migration] user_settings.settings 列已添加");
+      }
+    } catch (e) {
+      console.warn("[DB Migration] 检查 user_settings 列失败:", e.message);
+    }
+
+    // 1c. 确保 note_versions 表存在
+    console.log("[DB Migration] 检查 note_versions 表...");
+    await DB.prepare(`CREATE TABLE IF NOT EXISTS note_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      note_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      version_number INTEGER NOT NULL DEFAULT 1,
+      title TEXT DEFAULT '',
+      content TEXT DEFAULT '',
+      category TEXT DEFAULT '',
+      tags TEXT DEFAULT '',
+      content_hash TEXT DEFAULT '',
+      version_label TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (note_id) REFERENCES notes(id)
+    )`).run();
 
     // 2. 添加 last_access_at 列（如不存在）
     // 注意：D1 不允许 CURRENT_TIMESTAMP 作为 ALTER TABLE 的 DEFAULT，使用 NULL 代替
@@ -74,9 +187,27 @@ async function _runMigrations(env, cacheKey) {
       console.log("[DB Migration] is_hot 列已添加");
     }
 
-    // 4. 创建 last_access_at 索引（如不存在）
+    // 4. 添加 deleted_at 列（如不存在）- 支持软删除
+    if (!columnNames.includes('deleted_at')) {
+      console.log("[DB Migration] 添加 deleted_at 列...");
+      await DB.prepare(
+        "ALTER TABLE notes ADD COLUMN deleted_at DATETIME DEFAULT NULL"
+      ).run();
+      console.log("[DB Migration] deleted_at 列已添加");
+    }
+
+    // 5. 创建索引（如不存在）
     const indexes = await DB.prepare("PRAGMA index_list(notes)").all();
     const indexNames = (indexes.results || []).map(i => i.name);
+
+    if (!indexNames.includes('idx_notes_deleted_at')) {
+      console.log("[DB Migration] 创建 idx_notes_deleted_at 索引...");
+      await DB.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_notes_deleted_at ON notes(deleted_at)"
+      ).run();
+      console.log("[DB Migration] idx_notes_deleted_at 索引已创建");
+    }
+
     if (!indexNames.includes('idx_notes_last_access')) {
       console.log("[DB Migration] 创建 idx_notes_last_access 索引...");
       await DB.prepare(
@@ -85,14 +216,28 @@ async function _runMigrations(env, cacheKey) {
       console.log("[DB Migration] 索引已创建");
     }
 
-    // 5. 将现有笔记初始化为热数据（如果 is_hot 为 NULL）
+    // 6. 将现有笔记初始化为热数据（如果 is_hot 为 NULL）
     // 使用固定的 ISO 时间字符串代替 CURRENT_TIMESTAMP（D1 兼容性）
     const nowStr = new Date().toISOString().replace('T', ' ').replace('Z', '');
     await DB.prepare(
       "UPDATE notes SET is_hot = 1, last_access_at = ? WHERE is_hot IS NULL"
     ).bind(nowStr).run();
 
-    // 6. 检查 event_logs 表是否存在（用于事件日志持久化）
+    // 7. 添加性能索引（复合索引，加速查询）
+    console.log("[DB Migration] 创建性能索引...");
+    try {
+      await DB.prepare("CREATE INDEX IF NOT EXISTS idx_notes_user_deleted_updated ON notes(user_id, deleted_at, updated_at)").run();
+      await DB.prepare("CREATE INDEX IF NOT EXISTS idx_notes_user_id ON notes(user_id, id)").run();
+      // 仅在 category 列存在时创建索引
+      if (columnNames.includes('category')) {
+        await DB.prepare("CREATE INDEX IF NOT EXISTS idx_notes_user_category ON notes(user_id, category)").run();
+      }
+      console.log("[DB Migration] 性能索引已创建");
+    } catch (e) {
+      console.error("[DB Migration] 索引创建失败:", e.message);
+    }
+
+    // 8. 检查 event_logs 表是否存在（用于事件日志持久化）
     const tableCheck = await DB.prepare(
       "SELECT name FROM sqlite_master WHERE type='table' AND name='event_logs'"
     ).first();
@@ -119,6 +264,8 @@ async function _runMigrations(env, cacheKey) {
 
     console.log("[DB Migration] 所有迁移检查完成");
     _migrationCache.set(cacheKey, true);
+    // 写入 KV 缓存，下次冷启动跳过迁移
+    await _setCachedMigrationVersion(env, CURRENT_MIGRATION_VERSION);
   } catch (error) {
     console.error("[DB Migration] 迁移检查失败:", error.message);
     // 不阻塞应用启动，只是缓存可能降级
