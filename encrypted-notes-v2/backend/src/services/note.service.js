@@ -1,13 +1,14 @@
-// note.service.js v3.0.1
+// note.service.js v4.0.0
 /**
  * 笔记业务逻辑层
  * 从原始 worker.js 提取的笔记相关核心逻辑
  * 处理笔记的增删改查
  * 所有数据端对端加密，服务器只存储不解密
  * 
- * v3.0.1 变更：
- * - 兼容 v1 (title_cipher/ciphertext) 和 v2 (title/content) 两种列名约定
- * - 自动检测数据库中的列名约定
+ * v4.0.0 变更：
+ * - 删除自动列名检测，固定使用 title/content/category/tags 列（与数据库一致）
+ * - 外部输出统一使用 title_cipher/ciphertext/category_cipher/tags_cipher 字段名（v1 风格）
+ * - 消除列名检测不一致导致的 "未命名笔记" 问题
  */
 
 import { getDB } from "../config/database.js";
@@ -15,36 +16,13 @@ import { getPaginationDefaults } from "../config/constants.js";
 import * as cache from "./cache.service.js";
 import { rebuildNotesListCache, onNoteAccessed } from "./hot-cold.service.js";
 
-// ==============================================
-// 列名检测缓存（每个环境首次请求时检测一次）
-// ==============================================
-let _columnConvention = null; // "v1" 或 "v2"
-
-// v1 列名 (title_cipher, ciphertext, category_cipher, tags_cipher)
-// v2 列名 (title, content, category, tags)
-const COLUMN_MAP = {
-  v1: { title: 'title_cipher', content: 'ciphertext', category: 'category_cipher', tags: 'tags_cipher' },
-  v2: { title: 'title', content: 'content', category: 'category', tags: 'tags' }
+// ✅ 固定列名映射：数据库存储使用 title/content/tags，对外输出使用 title_cipher/ciphertext/tags_cipher
+const DB_COLUMNS = {
+  title: 'title',
+  content: 'content', 
+  category: 'category',
+  tags: 'tags'
 };
-
-async function detectColumnConvention(env) {
-  if (_columnConvention) return _columnConvention;
-  try {
-    const DB = getDB(env);
-    const columns = await DB.prepare("PRAGMA table_info(notes)").all();
-    const columnNames = (columns.results || []).map(c => c.name);
-    _columnConvention = columnNames.includes('title_cipher') ? 'v1' : 'v2';
-    console.log(`[NOTE SERVICE] 数据库列名约定: ${_columnConvention}`);
-  } catch (e) {
-    _columnConvention = 'v2'; // 默认 v2
-    console.error("[NOTE SERVICE] 列名检测失败，使用 v2 默认值:", e.message);
-  }
-  return _columnConvention;
-}
-
-function getColumns() {
-  return COLUMN_MAP[_columnConvention || 'v2'];
-}
 
 // 笔记列表获取（核心！优先走 KV 缓存）
 
@@ -53,9 +31,6 @@ export const getNotes = async (env, userId, options = {}) => {
   const page = options.page || defaults.page;
   const limit = Math.min(options.limit || defaults.limit, defaults.maxLimit);
   const includeContent = options.includeContent || false;
-
-  // 首次请求时检测列名约定
-  await detectColumnConvention(env);
 
   try {
     // ===== 策略 1: 优先从 KV 缓存读取 =====
@@ -102,11 +77,12 @@ function getNotesFromCache(cachedList, page, limit, includeContent, userId) {
 }
 
 /**
- * 从 D1 数据库读取笔记列表（回退方案）
+ * 从 D1 数据库读取笔记列表
+ * 🚀 统一使用 title/content/category/tags 列（与数据库一致）
+ * 🚀 返回时映射为 title_cipher/ciphertext/category_cipher/tags_cipher（与前端一致）
  */
 async function getNotesFromD1(env, userId, page, limit, includeContent) {
   const DB = getDB(env);
-  const cols = getColumns();
 
   const countResult = await DB.prepare(
     "SELECT COUNT(*) as total FROM notes WHERE user_id = ? AND deleted_at IS NULL"
@@ -116,8 +92,8 @@ async function getNotesFromD1(env, userId, page, limit, includeContent) {
   const offset = (page - 1) * limit;
 
   const selectFields = includeContent
-    ? `id, ${cols.title}, ${cols.content}, ${cols.category}, ${cols.tags}, revision_count, updated_at, created_at, is_hot`
-    : `id, ${cols.title}, ${cols.category}, ${cols.tags}, revision_count, updated_at, created_at, is_hot`;
+    ? `id, ${DB_COLUMNS.title}, ${DB_COLUMNS.content}, ${DB_COLUMNS.category}, ${DB_COLUMNS.tags}, revision_count, updated_at, created_at, is_hot`
+    : `id, ${DB_COLUMNS.title}, ${DB_COLUMNS.category}, ${DB_COLUMNS.tags}, revision_count, updated_at, created_at, is_hot`;
 
   const notes = await DB.prepare(
     `SELECT ${selectFields} FROM notes WHERE user_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT ? OFFSET ?`
@@ -125,10 +101,11 @@ async function getNotesFromD1(env, userId, page, limit, includeContent) {
 
   const result = notes.results.map(note => ({
     id: note.id,
-    title_cipher: note[cols.title] || "",
-    ciphertext: includeContent ? (note[cols.content] || "") : undefined,
-    category_cipher: note[cols.category] || "",
-    tags_cipher: note[cols.tags] || "",
+    // 🔑 统一映射：数据库 title 列 → 前端 title_cipher 字段
+    title_cipher: note[DB_COLUMNS.title] || "",
+    ciphertext: includeContent ? (note[DB_COLUMNS.content] || "") : undefined,
+    category_cipher: note[DB_COLUMNS.category] || "",
+    tags_cipher: note[DB_COLUMNS.tags] || "",
     updated_at: new Date(note.updated_at).getTime(),
     created_at: new Date(note.created_at).getTime(),
     revision_count: note.revision_count || 1,
@@ -147,7 +124,6 @@ async function getNotesFromD1(env, userId, page, limit, includeContent) {
 // ==============================================
 
 export const getNoteById = async (env, noteId, userId) => {
-  const cols = getColumns();
   try {
     // ===== 策略 1: 尝试从 KV 获取热笔记 =====
     const hotNote = await cache.getCachedHotNote(env, userId, noteId);
@@ -173,41 +149,33 @@ export const getNoteById = async (env, noteId, userId) => {
 
     // ===== 策略 2: 从 D1 读取 =====
     const DB = getDB(env);
-    const selectFields = `id, ${cols.title}, ${cols.content}, ${cols.category}, updated_at`;
     const note = await DB.prepare(
-      `SELECT ${selectFields} FROM notes WHERE id = ? AND user_id = ?`
+      `SELECT id, ${DB_COLUMNS.title}, ${DB_COLUMNS.content}, ${DB_COLUMNS.category}, ${DB_COLUMNS.tags}, updated_at FROM notes WHERE id = ? AND user_id = ?`
     ).bind(noteId, userId).first();
 
     if (!note) return null;
 
-    try {
-      onNoteAccessed(env, userId, noteId, {
-        id: noteId, title: note[cols.title], content: note[cols.content],
-        category: note[cols.category], updated_at: note.updated_at
-      }).catch(() => {});
-    } catch (_) {}
-
     return {
       id: note.id,
-      title_cipher: note[cols.title] || "",
-      ciphertext: note[cols.content] || "",
-      category_cipher: note[cols.category] || "",
+      title_cipher: note[DB_COLUMNS.title] || "",
+      ciphertext: note[DB_COLUMNS.content] || "",
+      category_cipher: note[DB_COLUMNS.category] || "",
+      tags_cipher: note[DB_COLUMNS.tags] || "",
       updated_at: new Date(note.updated_at).getTime(),
       fromCache: false
     };
   } catch (error) {
     console.error("获取笔记详情失败:", error);
     const DB = getDB(env);
-    const selectFields = `id, ${cols.title}, ${cols.content}, ${cols.category}, updated_at`;
     const note = await DB.prepare(
-      `SELECT ${selectFields} FROM notes WHERE id = ? AND user_id = ?`
+      `SELECT id, ${DB_COLUMNS.title}, ${DB_COLUMNS.content}, ${DB_COLUMNS.category}, updated_at FROM notes WHERE id = ? AND user_id = ?`
     ).bind(noteId, userId).first();
     if (!note) return null;
     return {
       id: note.id,
-      title_cipher: note[cols.title] || "",
-      ciphertext: note[cols.content] || "",
-      category_cipher: note[cols.category] || "",
+      title_cipher: note[DB_COLUMNS.title] || "",
+      ciphertext: note[DB_COLUMNS.content] || "",
+      category_cipher: note[DB_COLUMNS.category] || "",
       updated_at: new Date(note.updated_at).getTime()
     };
   }
@@ -219,11 +187,10 @@ export const getNoteById = async (env, noteId, userId) => {
 
 export const createNote = async (env, userId, noteId, title, content, category, tagsCipher) => {
   const DB = getDB(env);
-  const cols = getColumns();
 
   const now = new Date().toISOString();
   const result = await DB.prepare(
-    `INSERT INTO notes (id, user_id, ${cols.title}, ${cols.content}, ${cols.category}, ${cols.tags}, revision_count, created_at, updated_at, is_hot, last_access_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 1, ?)`
+    `INSERT INTO notes (id, user_id, ${DB_COLUMNS.title}, ${DB_COLUMNS.content}, ${DB_COLUMNS.category}, ${DB_COLUMNS.tags}, revision_count, created_at, updated_at, is_hot, last_access_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 1, ?)`
   ).bind(noteId, userId, title, content, category || "", tagsCipher || "", now, now, now).run();
 
   if (noteId) {
@@ -246,10 +213,9 @@ export const createNote = async (env, userId, noteId, title, content, category, 
 
 export const updateNote = async (env, noteId, userId, title, content, category) => {
   const DB = getDB(env);
-  const cols = getColumns();
 
   const result = await DB.prepare(
-    `UPDATE notes SET ${cols.title} = ?, ${cols.content} = ?, ${cols.category} = ?, updated_at = CURRENT_TIMESTAMP, last_access_at = CURRENT_TIMESTAMP, is_hot = 1 WHERE id = ? AND user_id = ?`
+    `UPDATE notes SET ${DB_COLUMNS.title} = ?, ${DB_COLUMNS.content} = ?, ${DB_COLUMNS.category} = ?, updated_at = CURRENT_TIMESTAMP, last_access_at = CURRENT_TIMESTAMP, is_hot = 1 WHERE id = ? AND user_id = ?`
   ).bind(title, content, category, noteId, userId).run();
 
   try {
