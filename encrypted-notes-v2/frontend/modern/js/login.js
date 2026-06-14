@@ -127,6 +127,7 @@ const LoginCore = {
       if (loginRes.ok) {
         const data = await loginRes.json();
         this.userId = data.userId;
+        this.authToken = data.token || null; // JWT Token
         this._onLoginSuccess();
       } else if (loginRes.status === 401) {
         await this._handleRegistration(keyHash);
@@ -149,8 +150,19 @@ const LoginCore = {
     const registerRes = await registerUser(API_BASE, keyHash, recoveryCodeHash);
 
     if (registerRes.ok) {
-      this._showRecoveryCodeModal(recoveryCode);
-      this._onLoginSuccess();
+      const data = await registerRes.json();
+      this.userId = data.userId;
+      this.authToken = data.token || null; // JWT Token
+      // 🔐 先保存登录态但不跳转，显示恢复码让用户保存
+      sessionStorage.setItem('userId', this.userId);
+      sessionStorage.setItem('masterKey', this.masterKey);
+      if (this.authToken) {
+        sessionStorage.setItem('authToken', this.authToken);
+      }
+      // 显示恢复码弹窗（用户点击"我已保存"后跳转）
+      this._showRecoveryCodeModal(recoveryCode, () => {
+        window.location.href = '/modern/index.html';
+      });
     } else {
       const err = await registerRes.json();
       Utils.showAlert(err.err || '注册失败', 'error');
@@ -163,6 +175,9 @@ const LoginCore = {
   _onLoginSuccess() {
     sessionStorage.setItem('userId', this.userId);
     sessionStorage.setItem('masterKey', this.masterKey);
+    if (this.authToken) {
+      sessionStorage.setItem('authToken', this.authToken);
+    }
     Utils.showAlert('验证成功！正在为你跳转...', 'success');
     setTimeout(() => {
       window.location.href = '/modern/index.html';
@@ -209,8 +224,10 @@ const LoginCore = {
 
   /**
    * 显示恢复码弹窗
+   * @param {string} recoveryCode - 恢复码
+   * @param {Function} onConfirm - 用户点击"我已保存"后的回调
    */
-  _showRecoveryCodeModal(recoveryCode) {
+  _showRecoveryCodeModal(recoveryCode, onConfirm) {
     const existing = document.getElementById('recoveryCodeDisplayModal');
     if (existing) existing.remove();
 
@@ -237,7 +254,12 @@ const LoginCore = {
     `;
 
     document.body.appendChild(modal);
-    document.getElementById('btnRecoverySaved').addEventListener('click', () => modal.remove());
+    document.getElementById('btnRecoverySaved').addEventListener('click', () => {
+      modal.remove();
+      if (typeof onConfirm === 'function') {
+        onConfirm();
+      }
+    });
   }
 };
 
