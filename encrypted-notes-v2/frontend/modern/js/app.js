@@ -634,6 +634,13 @@ const DataLoader = {
         return { id: 'unknown', title: "(无效笔记)", content: "", category: "未分类", tags: [], tagsStr: '', updated_at: Date.now(), created_at: Date.now(), revision_count: 1 };
       }
       // 并行解密标题、分类和标签（这三项在列表渲染时就需要）
+      // 🔍 调试：打印原始密文前 50 字符，帮助定位解密失败问题
+      if (note.title_cipher && typeof note.title_cipher === 'string' && note.title_cipher.length > 10) {
+        // 正常密文，继续
+      } else if (note.title && typeof note.title === 'string' && note.title.length > 10 && !note.title_cipher) {
+        // fallback: 如果后端返回的 title 列是密文（v2 表结构），直接用它
+        note.title_cipher = note.title;
+      }
       const titleP = (note.title_cipher != null) ? decrypt(String(note.title_cipher), masterKey).catch(() => '') : Promise.resolve('');
       const categoryP = (note.category_cipher != null) ? decrypt(String(note.category_cipher), masterKey).catch(() => '') : Promise.resolve('');
       const tagsP = (note.tags_cipher != null) ? decrypt(String(note.tags_cipher), masterKey).catch(() => null) : Promise.resolve(null);
