@@ -129,7 +129,9 @@ const LoginCore = {
         this.userId = data.userId;
         this.authToken = data.token || null; // JWT Token
         this._onLoginSuccess();
-      } else if (loginRes.status === 401) {
+      } else if (loginRes.status === 401 || loginRes.status === 404) {
+        // 用户不存在是正常流程——新用户首次登录会进入注册
+        console.log('🔑 用户不存在，正在为您创建新账户...');
         await this._handleRegistration(keyHash);
       } else {
         const err = await loginRes.json();
