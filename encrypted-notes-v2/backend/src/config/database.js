@@ -8,8 +8,8 @@
  */
 
 const MIGRATION_VERSION_KEY = 'db_migration_version';
-const CURRENT_MIGRATION_VERSION = 9; // 当前迁移版本号（递增此值触发迁移）
-// v9: 添加 categories.name 列自动迁移 + 列名统一
+const CURRENT_MIGRATION_VERSION = 10; // 当前迁移版本号（递增此值触发迁移）
+// v10: 首次启动时自动创建核心表（users/categories/notes），兼容空数据库启动
 
 /**
  * 获取 D1 数据库实例
@@ -72,45 +72,73 @@ async function _runMigrations(env, cacheKey) {
   try {
     const DB = getDB(env);
 
-    // 1. 检查 notes 表的列信息
+    // ==============================================
+    // 0. 确保核心表存在（首次启动时创建）
+    // ==============================================
+    console.log("[DB Migration] 检查核心表是否存在...");
+    
+    // users 表
+    await DB.prepare(`
+      CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        public_key TEXT NOT NULL UNIQUE,
+        recovery_code_hash TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )
+    `).run();
+
+    // categories 表（使用 name 列，与 v4.0.0 统一）
+    await DB.prepare(`
+      CREATE TABLE IF NOT EXISTS categories (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        color TEXT DEFAULT '',
+        FOREIGN KEY (user_id) REFERENCES users(id)
+      )
+    `).run();
+
+    // notes 表（使用 title/content/category/tags 列，与 v4.0.0 统一）
+    await DB.prepare(`
+      CREATE TABLE IF NOT EXISTS notes (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        content TEXT NOT NULL DEFAULT '',
+        category TEXT DEFAULT '',
+        tags TEXT DEFAULT '',
+        revision_count INTEGER DEFAULT 1,
+        is_hot INTEGER DEFAULT 1,
+        last_access_at DATETIME DEFAULT NULL,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        deleted_at DATETIME DEFAULT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+      )
+    `).run();
+
+    // 1. 检查现有的 notes 表列（兼容旧版 v1 列名）
     const columns = await DB.prepare("PRAGMA table_info(notes)").all();
     const columnNames = (columns.results || []).map(c => c.name);
 
-    // 1a0. 检查 categories 表的列信息（确保 name 列存在）
-    try {
-      const catColumns = await DB.prepare("PRAGMA table_info(categories)").all();
-      const catColumnNames = (catColumns.results || []).map(c => c.name);
-      
-      // 如果只有 name_cipher 没有 name，添加 name 列并同步数据
-      if (!catColumnNames.includes('name') && catColumnNames.includes('name_cipher')) {
-        console.log("[DB Migration] 添加 categories.name 列...");
-        await DB.prepare("ALTER TABLE categories ADD COLUMN name TEXT DEFAULT ''").run();
-        await DB.prepare("UPDATE categories SET name = name_cipher WHERE name = '' AND name_cipher IS NOT NULL AND name_cipher != ''").run();
-        console.log("[DB Migration] categories.name 列已添加并同步数据");
-      }
-      // 确保 color 列存在
-      if (!catColumnNames.includes('color')) {
-        console.log("[DB Migration] 添加 categories.color 列...");
-        await DB.prepare("ALTER TABLE categories ADD COLUMN color TEXT DEFAULT ''").run();
-        console.log("[DB Migration] categories.color 列已添加");
-      }
-    } catch (e) {
-      console.warn("[DB Migration] 检查 categories 表失败:", e.message);
+    // 1a. 旧版 v1 列的兼容：如果存在 title_cipher 但没有 title，添加并同步
+    if (columnNames.includes('title_cipher') && !columnNames.includes('title')) {
+      console.log("[DB Migration] 添加 notes.title 列（从旧的 title_cipher 迁移）...");
+      await DB.prepare("ALTER TABLE notes ADD COLUMN title TEXT DEFAULT ''").run();
+    }
+    if (columnNames.includes('ciphertext') && !columnNames.includes('content')) {
+      await DB.prepare("ALTER TABLE notes ADD COLUMN content TEXT DEFAULT ''").run();
+    }
+    if (columnNames.includes('category_cipher') && !columnNames.includes('category')) {
+      await DB.prepare("ALTER TABLE notes ADD COLUMN category TEXT DEFAULT ''").run();
+    }
+    if (columnNames.includes('tags_cipher') && !columnNames.includes('tags')) {
+      await DB.prepare("ALTER TABLE notes ADD COLUMN tags TEXT DEFAULT ''").run();
     }
 
-    // 1a. v1→v2 表结构升级：添加缺失的 v2 列
-    const v2NoteColumns = ['title', 'content', 'category', 'tags'];
-    for (const col of v2NoteColumns) {
-      if (!columnNames.includes(col)) {
-        console.log(`[DB Migration] 添加 ${col} 列...`);
-        await DB.prepare(`ALTER TABLE notes ADD COLUMN ${col} TEXT DEFAULT ''`).run();
-        console.log(`[DB Migration] ${col} 列已添加`);
-      }
-    }
-
-    // 1a2. v1→v2 数据同步：将 v1 列数据复制到 v2 列（如果 v2 列为空）
-    if (columnNames.includes('title_cipher')) {
-      console.log("[DB Migration] 同步 v1→v2 数据...");
+    // 1b. v1→v2 数据同步：将 v1 列数据复制到 v2 列
+    if (columnNames.includes('title_cipher') && columnNames.includes('title')) {
+      console.log("[DB Migration] 同步 v1→v2 笔记数据...");
       const v1ToV2Map = [
         { v1: 'title_cipher', v2: 'title' },
         { v1: 'ciphertext', v2: 'content' },
@@ -118,13 +146,33 @@ async function _runMigrations(env, cacheKey) {
         { v1: 'tags_cipher', v2: 'tags' }
       ];
       for (const mapping of v1ToV2Map) {
-        if (columnNames.includes(mapping.v2)) {
+        if (columnNames.includes(mapping.v1)) {
           await DB.prepare(
             `UPDATE notes SET ${mapping.v2} = ${mapping.v1} WHERE (${mapping.v2} IS NULL OR ${mapping.v2} = '') AND ${mapping.v1} IS NOT NULL AND ${mapping.v1} != ''`
           ).run();
         }
       }
       console.log("[DB Migration] v1→v2 数据同步完成");
+    }
+
+    // 1c. 检查 categories 表的旧列名兼容
+    try {
+      const catColumns = await DB.prepare("PRAGMA table_info(categories)").all();
+      const catColumnNames = (catColumns.results || []).map(c => c.name);
+      
+      // 如果存在 name_cipher 但没有 name，添加并同步
+      if (catColumnNames.includes('name_cipher') && !catColumnNames.includes('name')) {
+        console.log("[DB Migration] 添加 categories.name 列（从旧的 name_cipher 迁移）...");
+        await DB.prepare("ALTER TABLE categories ADD COLUMN name TEXT DEFAULT ''").run();
+        await DB.prepare("UPDATE categories SET name = name_cipher WHERE name = '' AND name_cipher IS NOT NULL AND name_cipher != ''").run();
+        console.log("[DB Migration] categories.name 列已添加并同步数据");
+      }
+      // 确保 color 列存在
+      if (!catColumnNames.includes('color')) {
+        await DB.prepare("ALTER TABLE categories ADD COLUMN color TEXT DEFAULT ''").run();
+      }
+    } catch (e) {
+      console.warn("[DB Migration] 检查 categories 表失败:", e.message);
     }
 
     // 1b. 确保 user_settings 表存在
