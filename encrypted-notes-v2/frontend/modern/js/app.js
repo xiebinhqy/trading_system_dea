@@ -244,6 +244,9 @@ const EventLogger = {
     ));
   },
   // 重写 LogManager 以同时写入事件日志
+  // ⚠️ 注意：EventLogger.log 内部已调用 LogManager.info（第174行）
+  // 所以这里不能直接调 EventLogger.log，否则会导致无限递归！
+  // 改用 _pushEventIfNotNoisy 直接记录事件到后端，不经过 EventLogger.log
   initLogManagerOverride() {
     const originalInfo = LogManager.info;
     const originalSuccess = LogManager.success;
@@ -252,19 +255,41 @@ const EventLogger = {
     
     // 过滤噪音日志：导航、图表、统计等频繁操作不推送到事件日志
     const noisyPrefixes = ['统计:', '切换到', '打开', '关闭所有', '触发快捷键', '页面加载', '请求笔记', '从缓存', '数据已缓存'];
+    
+    // 直接推送到事件日志和持久化，不经过 EventLogger.log（避免递归）
+    const _pushEvent = (actionType, description, operator = '管理员', status = '成功') => {
+      // EventLogger.log 会调 LogManager.info，所以不能走完整的 log
+      // 直接构造 entry 并推送
+      const entry = {
+        id: EventLogger._nextId++,
+        time: new Date().toISOString(),
+        type: EventLogger._getTypeFrom(actionType),
+        typeColor: EventLogger._getTypeStyle(EventLogger._getTypeFrom(actionType)),
+        description,
+        operator,
+        status,
+        statusColor: status === '成功' ? 'green' : status === '失败' ? 'red' : 'amber'
+      };
+      eventLogs.unshift(entry);
+      if (eventLogs.length > 200) eventLogs.length = 200;
+      if (userId) {
+        try { EventPersistence.pushEvent(entry); } catch (_) {}
+      }
+    };
+    
     LogManager.info = (m) => {
       originalInfo.call(LogManager, m);
       if (!m.startsWith('触发') && !m.startsWith('切换') && !noisyPrefixes.some(p => m.startsWith(p))) {
-        EventLogger.log('system', m);
+        _pushEvent('system', m);
       }
     };
     LogManager.success = (m) => {
       originalSuccess.call(LogManager, m);
-      EventLogger.log('system', m);
+      _pushEvent('system', m);
     };
     LogManager.error = (m) => {
       originalError.call(LogManager, m);
-      EventLogger.log('system', '错误: ' + m, '系统', '失败');
+      _pushEvent('system', '错误: ' + m, '系统', '失败');
     };
   }
 };
@@ -1841,7 +1866,7 @@ const ChartManager = {
 
 // ====================== 事件监听 ======================
 const EventManager = {
-  init() { this.initNavTabs(); this.initNewNoteDropdown(); this.initDialogTriggers(); this.initDialogClosers(); this.initThemeToggle(); this.initLoginForm(); this.initTimeFilters(); this.initSecuritySettings(); this.initNewNoteUI(); this.initEscKey(); this.initProfileAndLogout(); DashboardUpdater.initTotalNotesDialogEvents(); EventLogger.initEventFilters(); DashboardUpdater.initLogManagerOverride(); },
+  init() { this.initNavTabs(); this.initNewNoteDropdown(); this.initDialogTriggers(); this.initDialogClosers(); this.initThemeToggle(); this.initLoginForm(); this.initTimeFilters(); this.initSecuritySettings(); this.initNewNoteUI(); this.initEscKey(); this.initProfileAndLogout(); DashboardUpdater.initTotalNotesDialogEvents(); EventLogger.initEventFilters(); EventLogger.initLogManagerOverride(); },
   initProfileAndLogout() {
     const profileLink = Utils.getElement('profile-link');
     if (profileLink) {
