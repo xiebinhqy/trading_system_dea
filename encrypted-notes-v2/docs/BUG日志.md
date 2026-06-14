@@ -18,7 +18,7 @@ X [ERROR] Login error: { type: { message: '用户不存在', status: 401 } }
 
 ### 修复方案
 - 前端 `login.js`：将 `loginRes.status === 401` 改为 `console.log`（非 ERROR），并同时处理 404
-- 后端 `user.routes.js`：未修改（401 本身是正确的 HTTP 响应码，只是日志级别需要调低）
+- 后端 `user.routes.js`：catch 块中检测 error.type.status === 401/404 时改用 `console.log`，仅非 401/404 才走 `console.error`
 
 ---
 

@@ -1,13 +1,13 @@
-// user.routes.js v2.1.0
+// user.routes.js v3.0.0
 /**
  * 用户路由
- * 只处理请求分发，不包含业务逻辑
- * 适配三环境配置
+ * v3.0.0 变更：登录/注册成功后签发 JWT Token
  */
 
 import { jsonSuccess, jsonError } from "../utils/response.js";
 import { ERRORS } from "../utils/error.js";
 import * as userService from "../services/user.service.js";
+import { signToken } from "../utils/jwt.js";
 
 /**
  * 处理用户相关路由
@@ -40,6 +40,7 @@ export const handleUserRoute = async (request, env, url) => {
  * 处理注册请求
  * POST /api/auth/register
  * Body: { publicKey, recoveryCodeHash }
+ * 返回: { success, userId, token }
  */
 const handleRegister = async (env, body) => {
   try {
@@ -48,7 +49,10 @@ const handleRegister = async (env, body) => {
       return jsonError("缺少必填参数: publicKey 或 recoveryCodeHash", 400, env);
     }
     const result = await userService.registerUser(env, publicKey, recoveryCodeHash);
-    return jsonSuccess(result, env);
+    // 注册成功后登录获取 userId，然后签发 JWT
+    const loginResult = await userService.loginUser(env, publicKey);
+    const token = await signToken(env, { userId: loginResult.userId });
+    return jsonSuccess({ success: true, userId: loginResult.userId, token }, env);
   } catch (error) {
     console.error("Register error:", error);
     if (error.type) {
@@ -62,6 +66,7 @@ const handleRegister = async (env, body) => {
  * 处理登录请求
  * POST /api/auth/login
  * Body: { publicKey }
+ * 返回: { userId, token }
  */
 const handleLogin = async (env, body) => {
   try {
@@ -70,8 +75,15 @@ const handleLogin = async (env, body) => {
       return jsonError("缺少必填参数: publicKey", 400, env);
     }
     const result = await userService.loginUser(env, publicKey);
-    return jsonSuccess(result, env);
+    // 签发 JWT Token
+    const token = await signToken(env, { userId: result.userId });
+    return jsonSuccess({ userId: result.userId, token }, env);
   } catch (error) {
+    // 用户不存在时 loginUser 会抛出 {type: {message, status}} —— 这是正常注册流程，不是错误
+    if (error?.type?.status === 401 || error?.type?.status === 404) {
+      console.log("🔑 Login: user not found, will register new account");
+      return jsonError(error.type.message, error.type.status, env);
+    }
     console.error("Login error:", error);
     if (error.type) {
       return jsonError(error.type.message, error.type.status, env);

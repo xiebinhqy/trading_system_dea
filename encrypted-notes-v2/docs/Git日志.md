@@ -9,6 +9,7 @@
 
 | Commit | 说明 |
 |--------|------|
+| `28ee54e` | **fix: login 401 不再显示 ERROR + 更新 BUG 日志**<br>• login.js：401/404 改为 console.log（非 ERROR）<br>• BUG日志新增 BUG-010 sw.js 503、BUG-011 新用户 ERROR |
 | `23bd4e6` | **user.service 列名统一 + 恢复码弹窗流程修复**<br>• 删除 detectSchema v1/v2 检测，统一 public_key 列<br>• login.js 注册后先显示恢复码，用户确认后再跳转<br>• _showRecoveryCodeModal 支持 onConfirm 回调 |
 | `a23ee0b` | **database.js v10：首次启动自动创建核心表**<br>• 先 CREATE TABLE IF NOT EXISTS 再检查旧列<br>• 解决空数据库 "no such table" 错误<br>• 兼容旧版 title_cipher → title 迁移 |
 | `49b94ef` | **database.js v9：增加 categories.name 自动迁移** |
