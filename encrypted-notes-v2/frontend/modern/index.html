@@ -586,49 +586,44 @@
 
           <!-- 设置主内容 -->
           <div class="lg:col-span-2">
-            <!-- 基本设置 -->
-            <div class="bg-dark-light rounded-xl p-6 border border-dark-lighter settings-content" data-settings-content="basic">
-              <h2 class="text-lg font-semibold text-white mb-6">基本设置</h2>
-              <div class="space-y-6">
-                <div>
-                  <label class="block text-sm font-medium text-gray-300 mb-2">用户名</label>
-                  <input type="text" value="管理员" class="w-full bg-dark border border-dark-lighter rounded-lg px-4 py-2.5 text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              <!-- 基本设置 -->
+              <div class="bg-dark-light rounded-xl p-6 border border-dark-lighter settings-content" data-settings-content="basic">
+                <h2 class="text-lg font-semibold text-white mb-6">基本设置</h2>
+                <div class="space-y-6">
+                  <div>
+                    <label class="block text-sm font-medium text-gray-300 mb-2">用户标识</label>
+                    <input type="text" id="settings-user-id" value="" readonly class="w-full bg-dark-lighter border border-dark-lighter rounded-lg px-4 py-2.5 text-gray-400 cursor-not-allowed">
+                    <p class="text-xs text-gray-500 mt-1">用户标识由系统自动分配，不可修改</p>
+                  </div>
+                  <div>
+                    <label class="block text-sm font-medium text-gray-300 mb-2">默认分类</label>
+                    <select id="settings-default-category" class="w-full bg-dark border border-dark-lighter rounded-lg px-4 py-2.5 text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                      <option value="">未分类</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-sm font-medium text-gray-300 mb-2">自动保存间隔</label>
+                    <select id="settings-auto-save-interval" class="w-full bg-dark border border-dark-lighter rounded-lg px-4 py-2.5 text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                      <option value="30">30秒</option>
+                      <option value="60" selected>1分钟</option>
+                      <option value="180">3分钟</option>
+                      <option value="300">5分钟</option>
+                      <option value="600">10分钟</option>
+                    </select>
+                    <p class="text-xs text-gray-500 mt-1">编辑器自动保存草稿的间隔时间</p>
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <div><h3 class="text-sm font-medium text-gray-300">回收站自动清理</h3><p class="text-xs text-gray-500">30天后自动删除回收站中的内容</p></div>
+                    <label class="relative inline-flex items-center cursor-pointer">
+                      <input type="checkbox" id="settings-trash-auto-clean" checked class="sr-only peer">
+                      <div class="w-11 h-6 bg-dark-lighter peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                    </label>
+                  </div>
                 </div>
-                <div>
-                  <label class="block text-sm font-medium text-gray-300 mb-2">邮箱地址</label>
-                  <input type="email" value="admin@example.com" class="w-full bg-dark border border-dark-lighter rounded-lg px-4 py-2.5 text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                </div>
-                <div>
-                  <label class="block text-sm font-medium text-gray-300 mb-2">默认分类</label>
-                  <select class="w-full bg-dark border border-dark-lighter rounded-lg px-4 py-2.5 text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                    <option>未分类</option><option>重要!重要!重要</option><option>重要</option><option>个人数据</option><option>邮箱</option><option>gitlab</option><option>git</option>
-                  </select>
-                </div>
-                <div>
-                  <label class="block text-sm font-medium text-gray-300 mb-2">自动保存间隔</label>
-                  <select class="w-full bg-dark border border-dark-lighter rounded-lg px-4 py-2.5 text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                    <option>30秒</option><option selected>1分钟</option><option>3分钟</option><option>5分钟</option><option>10分钟</option>
-                  </select>
-                </div>
-                <div class="flex items-center justify-between">
-                  <div><h3 class="text-sm font-medium text-gray-300">自动备份</h3><p class="text-xs text-gray-500">每天自动备份您的笔记数据</p></div>
-                  <label class="relative inline-flex items-center cursor-pointer">
-                    <input type="checkbox" checked class="sr-only peer">
-                    <div class="w-11 h-6 bg-dark-lighter peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
-                  </label>
-                </div>
-                <div class="flex items-center justify-between">
-                  <div><h3 class="text-sm font-medium text-gray-300">回收站自动清理</h3><p class="text-xs text-gray-500">30天后自动删除回收站中的内容</p></div>
-                  <label class="relative inline-flex items-center cursor-pointer">
-                    <input type="checkbox" checked class="sr-only peer">
-                    <div class="w-11 h-6 bg-dark-lighter peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
-                  </label>
+                <div class="mt-8 flex justify-end">
+                  <button id="settings-save-basic" class="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition-colors">保存设置</button>
                 </div>
               </div>
-              <div class="mt-8 flex justify-end">
-                <button class="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition-colors">保存设置</button>
-              </div>
-            </div>
 
             <!-- 安全设置 -->
             <div class="bg-dark-light rounded-xl p-6 border border-dark-lighter settings-content hidden" data-settings-content="security">
