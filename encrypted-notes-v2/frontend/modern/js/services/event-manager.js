@@ -49,6 +49,7 @@ export const EventManager = {
     this.initLoginForm();
     this.initTimeFilters();
     this.initSecuritySettings();
+    this.initBasicSettings();
     this.initNewNoteUI();
     this.initEscKey();
     this.initProfileAndLogout();
@@ -295,6 +296,75 @@ export const EventManager = {
     }
   },
 
+  /**
+   * 基本设置保存
+   * 用户名、邮箱、默认分类、自动保存间隔、自动备份、回收站自动清理 → 存入 localStorage
+   * 保存成功后弹窗提示
+   */
+  initBasicSettings() {
+    const saveBtn = Utils.getElement('settings-save-basic');
+    if (!saveBtn) return;
+
+    // 加载已保存的设置
+    const saved = localStorage.getItem('encrypted_notes_settings');
+    if (saved) {
+      try {
+        const settings = JSON.parse(saved);
+        const usernameEl = Utils.getElement('settings-username');
+        const emailEl = Utils.getElement('settings-email');
+        const categoryEl = Utils.getElement('settings-default-category');
+        const intervalEl = Utils.getElement('settings-auto-save-interval');
+        const autoBackupEl = Utils.getElement('settings-auto-backup');
+        const trashCleanEl = Utils.getElement('settings-trash-auto-clean');
+        if (usernameEl && settings.username) usernameEl.value = settings.username;
+        if (emailEl && settings.email) emailEl.value = settings.email;
+        if (categoryEl && settings.defaultCategory) categoryEl.value = settings.defaultCategory;
+        if (intervalEl && settings.autoSaveInterval) intervalEl.value = String(settings.autoSaveInterval);
+        if (autoBackupEl) autoBackupEl.checked = settings.autoBackup !== false;
+        if (trashCleanEl) trashCleanEl.checked = settings.trashAutoClean !== false;
+      } catch (e) {}
+    }
+
+    // 用户标识
+    const userIdEl = Utils.getElement('settings-user-id');
+    if (userIdEl) {
+      const uid = sessionStorage.getItem('userId') || '';
+      userIdEl.value = uid.substring(0, 12) + (uid.length > 12 ? '...' : '');
+    }
+
+    // 动态加载分类列表到默认分类选择框
+    const catSelect = Utils.getElement('settings-default-category');
+    if (catSelect) {
+      const cats = AppState.allCategories;
+      if (cats && cats.length > 0) {
+        cats.forEach(cat => {
+          if (cat.name && cat.name !== '未分类') {
+            const opt = document.createElement('option');
+            opt.value = cat.name;
+            opt.textContent = cat.name;
+            catSelect.appendChild(opt);
+          }
+        });
+      }
+    }
+
+    // 保存按钮事件
+    saveBtn.addEventListener('click', () => {
+      const username = Utils.getElement('settings-username')?.value.trim() || '';
+      const email = Utils.getElement('settings-email')?.value.trim() || '';
+      const defaultCategory = Utils.getElement('settings-default-category')?.value || '';
+      const autoSaveInterval = parseInt(Utils.getElement('settings-auto-save-interval')?.value || '60');
+      const autoBackup = Utils.getElement('settings-auto-backup')?.checked || false;
+      const trashAutoClean = Utils.getElement('settings-trash-auto-clean')?.checked || false;
+
+      const settings = { username, email, defaultCategory, autoSaveInterval, autoBackup, trashAutoClean };
+      localStorage.setItem('encrypted_notes_settings', JSON.stringify(settings));
+
+      if (_logManager) _logManager.info('基本设置已保存');
+      if (_toastManager) _toastManager.show('保存配置已成功', 'success');
+    });
+  },
+
   initNewNoteUI() {
     // 工具栏按钮
     Utils.queryAll('#editor-toolbar .toolbar-btn').forEach(btn => {
@@ -417,6 +487,7 @@ export const EventManager = {
       });
     }
     // 一键保存/删除草稿
+
     const draftsSaveAllBtn = Utils.getElement('drafts-save-all-btn');
     if (draftsSaveAllBtn) {
       draftsSaveAllBtn.addEventListener('click', async function() {

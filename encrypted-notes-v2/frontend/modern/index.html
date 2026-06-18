@@ -596,6 +596,14 @@
                     <p class="text-xs text-gray-500 mt-1">用户标识由系统自动分配，不可修改</p>
                   </div>
                   <div>
+                    <label class="block text-sm font-medium text-gray-300 mb-2">用户名</label>
+                    <input type="text" id="settings-username" placeholder="输入用户名" class="w-full bg-dark border border-dark-lighter rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  </div>
+                  <div>
+                    <label class="block text-sm font-medium text-gray-300 mb-2">邮箱地址</label>
+                    <input type="email" id="settings-email" placeholder="输入邮箱地址" class="w-full bg-dark border border-dark-lighter rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  </div>
+                  <div>
                     <label class="block text-sm font-medium text-gray-300 mb-2">默认分类</label>
                     <select id="settings-default-category" class="w-full bg-dark border border-dark-lighter rounded-lg px-4 py-2.5 text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
                       <option value="">未分类</option>
@@ -611,6 +619,13 @@
                       <option value="600">10分钟</option>
                     </select>
                     <p class="text-xs text-gray-500 mt-1">编辑器自动保存草稿的间隔时间</p>
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <div><h3 class="text-sm font-medium text-gray-300">自动备份</h3><p class="text-xs text-gray-500">每天自动备份您的笔记数据</p></div>
+                    <label class="relative inline-flex items-center cursor-pointer">
+                      <input type="checkbox" id="settings-auto-backup" checked class="sr-only peer">
+                      <div class="w-11 h-6 bg-dark-lighter peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                    </label>
                   </div>
                   <div class="flex items-center justify-between">
                     <div><h3 class="text-sm font-medium text-gray-300">回收站自动清理</h3><p class="text-xs text-gray-500">30天后自动删除回收站中的内容</p></div>
