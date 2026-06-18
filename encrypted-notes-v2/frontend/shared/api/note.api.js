@@ -33,10 +33,11 @@ function authHeadersJSON(userId) {
 // ==============================================
 
 /**
- * 获取用户所有笔记列表（v1 兼容）
+ * 获取用户所有笔记列表（v2 API）
+ * GET /api/notes
  */
 export async function fetchNotes(apiBase, userId) {
-  return await fetch(`${apiBase}/notes`, { headers: authHeaders(userId) });
+  return await fetch(`${apiBase}/api/notes`, { headers: authHeaders(userId) });
 }
 
 /**
@@ -61,6 +62,7 @@ export async function fetchNoteById(apiBase, userId, noteId) {
 /**
  * 创建或更新笔记（v1 兼容路由，经典版使用）
  * POST /note
+ * @deprecated 仅经典版前端使用，现代版请用 createNoteV2 / updateNoteV2
  */
 export async function saveNote(apiBase, userId, noteData) {
   return await fetch(`${apiBase}/note`, {
@@ -106,8 +108,20 @@ export async function updateNoteV2(apiBase, userId, noteId, noteData) {
 }
 /**
  * 永久删除笔记
+ * DELETE /api/notes/:id
  */
 export async function deleteNote(apiBase, userId, noteId) {
+  return await fetch(`${apiBase}/api/notes/${noteId}`, {
+    method: 'DELETE',
+    headers: authHeadersJSON(userId),
+  });
+}
+
+/**
+ * 永久删除笔记（v1 兼容，经典版使用）
+ * @deprecated 仅经典版前端使用
+ */
+async function deleteNoteV1(apiBase, userId, noteId) {
   return await fetch(`${apiBase}/note`, {
     method: 'DELETE',
     headers: authHeadersJSON(userId),
@@ -117,14 +131,14 @@ export async function deleteNote(apiBase, userId, noteId) {
 
 /**
  * 批量永久删除笔记
+ * DELETE /api/notes/:id × N
  */
 export async function batchDeleteNotes(apiBase, userId, noteIds) {
   return Promise.all(
     noteIds.map(noteId =>
-      fetch(`${apiBase}/note`, {
+      fetch(`${apiBase}/api/notes/${noteId}`, {
         method: 'DELETE',
         headers: authHeadersJSON(userId),
-        body: JSON.stringify({ id: noteId })
       })
     )
   );
@@ -136,16 +150,18 @@ export async function batchDeleteNotes(apiBase, userId, noteIds) {
 
 /**
  * 获取用户所有分类列表
+ * GET /api/categories
  */
 export async function fetchCategories(apiBase, userId) {
-  return await fetch(`${apiBase}/categories`, { headers: authHeaders(userId) });
+  return await fetch(`${apiBase}/api/categories`, { headers: authHeaders(userId) });
 }
 
 /**
- * 创建或更新分类
+ * 创建分类
+ * POST /api/categories
  */
 export async function saveCategory(apiBase, userId, categoryData) {
-  return await fetch(`${apiBase}/category`, {
+  return await fetch(`${apiBase}/api/categories`, {
     method: 'POST',
     headers: authHeadersJSON(userId),
     body: JSON.stringify(categoryData)
@@ -153,13 +169,25 @@ export async function saveCategory(apiBase, userId, categoryData) {
 }
 
 /**
+ * 更新分类
+ * PUT /api/categories/:id
+ */
+export async function updateCategory(apiBase, userId, categoryId, categoryData) {
+  return await fetch(`${apiBase}/api/categories/${categoryId}`, {
+    method: 'PUT',
+    headers: authHeadersJSON(userId),
+    body: JSON.stringify(categoryData)
+  });
+}
+
+/**
  * 删除分类
+ * DELETE /api/categories/:id
  */
 export async function removeCategory(apiBase, userId, categoryId) {
-  return await fetch(`${apiBase}/category`, {
+  return await fetch(`${apiBase}/api/categories/${categoryId}`, {
     method: 'DELETE',
-    headers: authHeadersJSON(userId),
-    body: JSON.stringify({ id: categoryId })
+    headers: authHeadersJSON(userId)
   });
 }
 
@@ -169,16 +197,18 @@ export async function removeCategory(apiBase, userId, categoryId) {
 
 /**
  * 获取回收站笔记列表
+ * GET /api/notes/trash
  */
 export async function fetchTrashNotes(apiBase, userId) {
-  return await fetch(`${apiBase}/notes/trash`, { headers: authHeaders(userId) });
+  return await fetch(`${apiBase}/api/notes/trash`, { headers: authHeaders(userId) });
 }
 
 /**
  * 恢复回收站笔记
+ * POST /api/notes/:id/restore
  */
 export async function restoreNote(apiBase, userId, noteId) {
-  return await fetch(`${apiBase}/note/restore`, {
+  return await fetch(`${apiBase}/api/notes/${noteId}/restore`, {
     method: 'POST',
     headers: authHeadersJSON(userId),
     body: JSON.stringify({ id: noteId })
@@ -186,10 +216,11 @@ export async function restoreNote(apiBase, userId, noteId) {
 }
 
 /**
- * 永久删除笔记
+ * 永久删除笔记（从回收站）
+ * DELETE /api/notes/:id/permanent
  */
 export async function permanentDeleteNote(apiBase, userId, noteId) {
-  return await fetch(`${apiBase}/note/permanent`, {
+  return await fetch(`${apiBase}/api/notes/${noteId}/permanent`, {
     method: 'DELETE',
     headers: authHeadersJSON(userId),
     body: JSON.stringify({ id: noteId })
@@ -198,9 +229,10 @@ export async function permanentDeleteNote(apiBase, userId, noteId) {
 
 /**
  * 清空回收站
+ * DELETE /api/notes/trash
  */
 export async function clearTrash(apiBase, userId) {
-  return await fetch(`${apiBase}/notes/trash`, {
+  return await fetch(`${apiBase}/api/notes/trash`, {
     method: 'DELETE',
     headers: authHeaders(userId)
   });
@@ -212,9 +244,10 @@ export async function clearTrash(apiBase, userId) {
 
 /**
  * 创建分享链接
+ * POST /api/shares
  */
 export async function createShareLink(apiBase, userId, shareData) {
-  return await fetch(`${apiBase}/share/create`, {
+  return await fetch(`${apiBase}/api/shares`, {
     method: 'POST',
     headers: authHeadersJSON(userId),
     body: JSON.stringify(shareData)
@@ -223,7 +256,8 @@ export async function createShareLink(apiBase, userId, shareData) {
 
 /**
  * 通过分享码获取分享内容（公开访问，无需认证）
+ * GET /api/shares/public/:shareKey
  */
 export async function fetchShareByKey(apiBase, shareKey) {
-  return await fetch(`${apiBase}/share/${shareKey}`);
+  return await fetch(`${apiBase}/api/shares/public/${shareKey}`);
 }

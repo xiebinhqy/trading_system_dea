@@ -17,7 +17,7 @@
 <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
 
 <!-- ==================== Tailwind CSS 配置 ==================== -->
-<script src="https://cdn.tailwindcss.com" defer></script>
+<script src="https://cdn.tailwindcss.com"></script>
 <script>
   tailwind.config = {
     darkMode: 'class',
@@ -107,8 +107,13 @@
 
     <!-- --- 底部用户信息 --- -->
     <div class="border-t border-dark-light/50">
-      <div class="px-4 py-2 border-b border-dark-lighter flex items-center space-x-2 text-xs text-gray-400 bg-dark-light">
-        <i class="fa-solid fa-lock text-xs"></i><span>当前状态: <span class="text-green-400">已加密连接</span></span>
+      <div class="px-4 py-2 border-b border-dark-lighter flex items-center justify-between text-xs bg-dark-light">
+        <div class="flex items-center space-x-2 text-gray-400">
+          <i class="fa-solid fa-lock text-xs"></i><span>连接: <span class="text-green-400">已加密</span></span>
+        </div>
+        <div class="flex items-center space-x-2 text-gray-400">
+          <i class="fa-solid fa-key text-xs"></i><span>解密: <span id="encrypt-status-badge" class="text-amber-400">关闭</span></span>
+        </div>
       </div>
       <div class="p-4 flex items-center space-x-3 bg-dark-light">
         <img src="https://picsum.photos/40/40?random=1" alt="User Avatar" class="w-10 h-10 rounded-full ring-2 ring-indigo-500/50">
@@ -163,6 +168,11 @@
           </div>
         </div>
 
+        <!-- 解密状态按钮 -->
+        <button class="p-2 rounded-lg text-gray-400 transition-colors relative" id="decrypt-toggle-btn" title="解密笔记内容">
+          <i class="fa-solid fa-eye-slash"></i>
+        </button>
+
         <!-- 主题切换 -->
         <button class="p-2 rounded-lg hover:bg-dark-lighter text-gray-400 transition-colors" id="theme-toggle">
           <i class="fa-solid fa-sun"></i>
@@ -215,15 +225,24 @@
 
         <!-- 说明卡片 -->
         <div class="bg-dark-light rounded-xl p-5 border border-dark-lighter text-content">
-          <h2 class="text-lg font-semibold text-white mb-3"><i class="fa-solid fa-info-circle text-indigo-400 mr-2"></i>数据看板说明</h2>
-          <p class="text-gray-300 mb-2">欢迎使用数据看板！这里提供了您的笔记数据的全面概览。通过此面板，您可以：</p>
-          <ul class="text-gray-300 mb-3">
-            <li>查看笔记、分类、标签的统计信息</li>
-            <li>了解笔记创建和修改的趋势</li>
-            <li>管理待保存的草稿和回收站内容</li>
-            <li>查看最近的活动和更新</li>
-          </ul>
-          <p class="text-gray-300 text-sm">提示：点击各个卡片可以查看详细信息和更多操作选项。</p>
+          <div class="flex items-start justify-between">
+            <div class="flex-1">
+              <h2 class="text-lg font-semibold text-white mb-3"><i class="fa-solid fa-info-circle text-indigo-400 mr-2"></i>数据看板说明</h2>
+              <p class="text-gray-300 mb-2">欢迎使用数据看板！这里提供了您的笔记数据的全面概览。通过此面板，您可以：</p>
+              <ul class="text-gray-300 mb-3">
+                <li>查看笔记、分类、标签的统计信息</li>
+                <li>了解笔记创建和修改的趋势</li>
+                <li>管理待保存的草稿和回收站内容</li>
+                <li>查看最近的活动和更新</li>
+              </ul>
+              <p class="text-gray-300 text-sm">提示：点击各个卡片可以查看详细信息和更多操作选项。</p>
+            </div>
+            <!-- 解密按钮（数据看板右上角） -->
+            <button id="decrypt-dashboard-btn" class="flex-shrink-0 ml-4 px-4 py-2 rounded-lg transition-all flex items-center space-x-2 border border-dark-lighter hover:border-indigo-500/50" title="解密笔记内容">
+              <i class="fa-solid fa-lock text-amber-400"></i>
+              <span class="text-sm text-gray-300">解密密匙</span>
+            </button>
+          </div>
         </div>
 
         <!-- 统计卡片行（一排5个，从左到右） -->
@@ -233,7 +252,7 @@
             <div class="flex items-start justify-between">
               <div>
                 <p class="text-gray-400 text-xs font-medium uppercase tracking-wider">总笔记数</p>
-                <h3 class="text-2xl font-bold text-white mt-1 mb-2 animate-count" data-target="6">0</h3>
+                <h3 class="text-2xl font-bold text-white mt-1 mb-2 animate-count" data-target="0">0</h3>
                 <div class="flex items-center text-xs text-emerald-400 font-medium"><i class="fa-solid fa-arrow-up mr-1 text-[10px]"></i><span>12% 较上月</span></div>
               </div>
               <div class="w-9 h-9 rounded-lg bg-indigo-500/10 flex items-center justify-center text-indigo-400"><i class="fa-solid fa-file-lines text-base"></i></div>
@@ -245,7 +264,7 @@
             <div class="flex items-start justify-between">
               <div>
                 <p class="text-gray-400 text-xs font-medium uppercase tracking-wider">总分类数</p>
-                <h3 class="text-2xl font-bold text-white mt-1 mb-2 animate-count" data-target="8">0</h3>
+                <h3 class="text-2xl font-bold text-white mt-1 mb-2 animate-count" data-target="0">0</h3>
                 <div class="flex items-center text-xs text-emerald-400 font-medium"><i class="fa-solid fa-arrow-up mr-1 text-[10px]"></i><span>25% 较上月</span></div>
               </div>
               <div class="w-9 h-9 rounded-lg bg-purple-500/10 flex items-center justify-center text-purple-400"><i class="fa-solid fa-folder-tree text-base"></i></div>
@@ -257,7 +276,7 @@
             <div class="flex items-start justify-between">
               <div>
                 <p class="text-gray-400 text-xs font-medium uppercase tracking-wider">总标签数</p>
-                <h3 class="text-2xl font-bold text-white mt-1 mb-2 animate-count" data-target="6">0</h3>
+                <h3 class="text-2xl font-bold text-white mt-1 mb-2 animate-count" data-target="0">0</h3>
                 <div class="flex items-center text-xs text-gray-500 font-medium"><i class="fa-solid fa-minus mr-1 text-[10px]"></i><span>无变化</span></div>
               </div>
               <div class="w-9 h-9 rounded-lg bg-blue-500/10 flex items-center justify-center text-blue-400"><i class="fa-solid fa-tag text-base"></i></div>
@@ -269,7 +288,7 @@
             <div class="flex items-start justify-between">
               <div>
                 <p class="text-gray-400 text-xs font-medium uppercase tracking-wider">待保存草稿</p>
-                <h3 class="text-2xl font-bold text-white mt-1 mb-2 animate-count" data-target="3">0</h3>
+                <h3 class="text-2xl font-bold text-white mt-1 mb-2 animate-count" data-target="0">0</h3>
                 <div class="flex items-center text-xs text-amber-400 font-medium"><i class="fa-solid fa-triangle-exclamation mr-1 text-[10px]"></i><span>需要处理</span></div>
               </div>
               <div class="w-9 h-9 rounded-lg bg-cyan-500/10 flex items-center justify-center text-cyan-400"><i class="fa-solid fa-pen-nib text-base"></i></div>
@@ -615,6 +634,58 @@
             <div class="bg-dark-light rounded-xl p-6 border border-dark-lighter settings-content hidden" data-settings-content="security">
               <h2 class="text-lg font-semibold text-white mb-6">安全设置</h2>
               <div class="space-y-6">
+
+                <!-- 解密密匙设置 -->
+                <div class="bg-dark rounded-lg p-4 border border-dark-lighter">
+                  <div class="flex items-start space-x-4">
+                    <div class="w-10 h-10 rounded-lg bg-indigo-500/10 flex items-center justify-center text-indigo-400 flex-shrink-0">
+                      <i class="fa-solid fa-key text-lg"></i>
+                    </div>
+                    <div class="flex-1">
+                      <h3 class="text-sm font-medium text-white">解密密匙</h3>
+                      <p class="text-xs text-gray-400 mt-1">用于解密笔记内容的专用密码，可与登录密码相同或不同</p>
+                      <div class="mt-3 space-y-3">
+                        <div>
+                          <label class="block text-xs text-gray-300 mb-1">当前解密密匙</label>
+                          <input type="password" id="settings-decrypt-key" placeholder="留空表示与登录密码相同" class="w-full bg-dark border border-dark-lighter rounded-lg px-3 py-2 text-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                        </div>
+                        <div>
+                          <label class="block text-xs text-gray-300 mb-1">确认解密密匙</label>
+                          <input type="password" id="settings-decrypt-key-confirm" placeholder="再次输入解密密匙" class="w-full bg-dark border border-dark-lighter rounded-lg px-3 py-2 text-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                        </div>
+                        <button id="settings-save-decrypt-key" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs rounded-lg transition-colors">保存解密密匙</button>
+                        <span id="settings-decrypt-status" class="text-xs text-gray-500 ml-2"></span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 锁屏密码设置 -->
+                <div class="bg-dark rounded-lg p-4 border border-dark-lighter">
+                  <div class="flex items-start space-x-4">
+                    <div class="w-10 h-10 rounded-lg bg-purple-500/10 flex items-center justify-center text-purple-400 flex-shrink-0">
+                      <i class="fa-solid fa-lock text-lg"></i>
+                    </div>
+                    <div class="flex-1">
+                      <h3 class="text-sm font-medium text-white">锁屏密码</h3>
+                      <p class="text-xs text-gray-400 mt-1">系统锁定后（Ctrl+L或超时）解锁用的密码，可与登录密码相同或不同</p>
+                      <div class="mt-3 space-y-3">
+                        <div>
+                          <label class="block text-xs text-gray-300 mb-1">设置/修改锁屏密码</label>
+                          <input type="password" id="settings-lock-password" placeholder="留空表示与登录密码相同" class="w-full bg-dark border border-dark-lighter rounded-lg px-3 py-2 text-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                        </div>
+                        <div>
+                          <label class="block text-xs text-gray-300 mb-1">确认锁屏密码</label>
+                          <input type="password" id="settings-lock-password-confirm" placeholder="再次输入锁屏密码" class="w-full bg-dark border border-dark-lighter rounded-lg px-3 py-2 text-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                        </div>
+                        <button id="settings-save-lock-pwd" class="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white text-xs rounded-lg transition-colors">保存锁屏密码</button>
+                        <span id="settings-lock-status" class="text-xs text-gray-500 ml-2"></span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 闲置锁定时长 -->
                 <div>
                   <label class="block text-sm font-medium text-gray-300 mb-2">闲置自动锁定时长</label>
                   <select id="settings-lock-timeout" class="w-full bg-dark border border-dark-lighter rounded-lg px-4 py-2.5 text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
@@ -623,8 +694,10 @@
                     <option value="30">30 分钟</option>
                     <option value="0">永不锁定</option>
                   </select>
-                  <p class="text-xs text-gray-500 mt-1">系统闲置超过设定时间后将自动锁定，需要重新输入主密钥解锁</p>
+                  <p class="text-xs text-gray-500 mt-1">系统闲置超过设定时间后将自动锁定，需要输入锁屏密码或解密密匙解锁</p>
                 </div>
+
+                <!-- 快捷键说明 -->
                 <div class="flex items-start space-x-4 p-4 bg-dark rounded-lg border border-dark-lighter">
                   <div class="w-10 h-10 rounded-lg bg-indigo-500/10 flex items-center justify-center text-indigo-400 flex-shrink-0">
                     <i class="fa-solid fa-keyboard text-lg"></i>
@@ -632,7 +705,7 @@
                   <div>
                     <h3 class="text-sm font-medium text-white">快捷键锁定（Ctrl+L）</h3>
                     <p class="text-xs text-gray-400 mt-1">无论是否设置了自动锁定，您都可以随时按 <kbd class="px-1.5 py-0.5 bg-dark-lighter rounded text-indigo-400">Ctrl</kbd> + <kbd class="px-1.5 py-0.5 bg-dark-lighter rounded text-indigo-400">L</kbd> 组合键立即锁定系统</p>
-                    <p class="text-xs text-gray-500 mt-1">锁定后系统会清除内存中的主密钥，需要输入主密钥才能解锁</p>
+                    <p class="text-xs text-gray-500 mt-1">锁定后需要输入锁屏密码或解密密匙才能解锁</p>
                   </div>
                 </div>
               </div>
@@ -687,7 +760,7 @@
 <div class="dialog-overlay" id="new-note-dialog">
   <div class="dialog-content p-0 new-note-dialog-content" style="max-width:min(1160px,95vw);width:95vw;">
     <div class="flex items-center justify-between p-5 border-b border-dark-lighter">
-      <h2 class="text-xl font-bold text-white flex items-center"><i class="fa-solid fa-file-pen text-indigo-400 mr-2"></i>新建笔记</h2>
+      <h2 class="text-xl font-bold text-white flex items-center" id="new-note-dialog-title"><i class="fa-solid fa-file-pen text-indigo-400 mr-2"></i>新建笔记</h2>
       <button class="text-gray-400 hover:text-white transition-colors dialog-close"><i class="fa-solid fa-xmark text-xl"></i></button>
     </div>
     <div class="p-5 note-editor">
@@ -1120,12 +1193,12 @@
 
 <!-- ==================== 笔记预览对话框 ==================== -->
 <div class="dialog-overlay" id="preview-dialog">
-  <div class="dialog-content p-0" style="max-width:700px;">
-    <div class="flex items-center justify-between p-5 border-b border-dark-lighter">
+  <div class="dialog-content p-0" style="max-width:700px; max-height:80vh; display:flex; flex-direction:column;">
+    <div class="flex items-center justify-between p-5 border-b border-dark-lighter flex-shrink-0">
       <h2 class="text-xl font-bold text-white flex items-center" id="preview-dialog-title"><i class="fa-solid fa-eye text-indigo-400 mr-2"></i>笔记预览</h2>
       <button class="text-gray-400 hover:text-white transition-colors dialog-close"><i class="fa-solid fa-xmark text-xl"></i></button>
     </div>
-    <div class="p-5">
+    <div class="p-5" style="overflow-y:auto; flex:1; min-height:0;">
       <div id="preview-content" class="prose prose-invert max-w-none text-gray-300"></div>
     </div>
     <div class="flex items-center justify-end p-5 border-t border-dark-lighter space-x-3">
@@ -1136,6 +1209,7 @@
     </div>
   </div>
 </div>
+
 
 <!-- ==================== 个人资料对话框 ==================== -->
 <div class="dialog-overlay" id="profile-dialog">

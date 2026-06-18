@@ -41,7 +41,7 @@ export async function registerUser(apiBase, keyHash, recoveryCodeHash) {
 }
 
 /**
- * 使用恢复码重置主密钥
+ * 使用恢复码重置主密钥（旧版兼容）
  * POST /api/auth/recover
  * Body: { publicKey, recoveryCodeHash }
  * 返回: { success }
@@ -60,4 +60,36 @@ export async function resetPassword(apiBase, recoveryCodeHash, newKeyHash) {
     })
   });
   return res;
+}
+
+/**
+ * 验证恢复码（一次性使用）
+ * POST /api/auth/recovery-code/verify
+ * @param {string} apiBase - API 基础地址
+ * @param {string} recoveryCodeHash - 恢复码的 SHA-256 哈希
+ * @returns {Promise<Response>}
+ */
+export async function verifyRecoveryCode(apiBase, recoveryCodeHash) {
+  return await fetch(`${apiBase}/api/auth/recovery-code/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recoveryCodeHash })
+  });
+}
+
+/**
+ * 恢复码验证后重置密码
+ * POST /api/auth/recovery-code/reset
+ * @param {string} apiBase - API 基础地址
+ * @param {number} userId - 用户 ID
+ * @param {string} newPublicKey - 新登录密码的 SHA-256 哈希
+ * @param {string} newRecoveryCodeHash - 新恢复码的 SHA-256 哈希
+ * @returns {Promise<Response>}
+ */
+export async function resetPasswordViaRecovery(apiBase, userId, newPublicKey, newRecoveryCodeHash) {
+  return await fetch(`${apiBase}/api/auth/recovery-code/reset`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId, newPublicKey, newRecoveryCodeHash })
+  });
 }

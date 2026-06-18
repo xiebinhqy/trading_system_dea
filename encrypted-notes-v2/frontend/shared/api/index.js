@@ -18,11 +18,8 @@ const getApiBase = () => {
   if (host === "localhost" || host === "127.0.0.1") {
     return `http://${host}:8787`;
   }
-  // 检测是否为测试环境（包含 'test' 的域名视为测试环境）
-  if (host.includes("test")) {
-    return "https://apitest.dee.us.kg";
-  }
-  return "https://api.dee.us.kg";
+  // 后端 Worker 同时服务前端和 API，使用当前域名即可
+  return window.location.origin;
 };
 export const API_BASE = getApiBase();
 
@@ -57,7 +54,9 @@ export function getAuthHeadersWithContentType(userId) {
 export {
   loginUser,
   registerUser,
-  resetPassword
+  resetPassword,
+  verifyRecoveryCode,
+  resetPasswordViaRecovery
 } from "./user.api.js";
 
 // 导出所有笔记/分类/分享 API
@@ -79,6 +78,7 @@ export {
   // 分类
   fetchCategories,
   saveCategory,
+  updateCategory,
   removeCategory,
   // 分享
   createShareLink,

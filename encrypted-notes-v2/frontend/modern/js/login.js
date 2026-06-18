@@ -6,8 +6,9 @@
 'use strict';
 
 // ====================== 共享模块导入 ======================
-import { getKeyHash } from "../../shared/crypto/index.js";
-import { API_BASE, loginUser, registerUser, resetPassword } from "../../shared/api/index.js";
+import { getKeyHash, hashPassword } from "../../shared/crypto/index.js";
+import { API_BASE, loginUser, registerUser, resetPassword, verifyRecoveryCode, resetPasswordViaRecovery } from "../../shared/api/index.js";
+import { clearAllCache } from "../../shared/utils/note-cache.js";
 
 // ============================================================
 // 工具函数模块
@@ -161,9 +162,17 @@ const LoginCore = {
       if (this.authToken) {
         sessionStorage.setItem('authToken', this.authToken);
       }
-      // 显示恢复码弹窗（用户点击"我已保存"后跳转）
+      // 🔐 清除旧缓存，防止残留数据污染（BUG-009 + BUG-020）
+      try { await clearAllCache(); } catch (e) {}
+      // 清除 localStorage 中的草稿和编辑器暂存状态
+      try { localStorage.removeItem('encrypted_notes_drafts'); } catch (e) {}
+      try { localStorage.removeItem('encrypted_notes_current_editor'); } catch (e) {}
+      // 显示恢复码弹窗 → 用户确认后弹出设置密码弹窗
       this._showRecoveryCodeModal(recoveryCode, () => {
-        window.location.href = '/modern/index.html';
+        this._showSetupPasswordModal(() => {
+          // 设置完成后跳转到主页（加密模式，decryptKey 不存 sessionStorage）
+          window.location.href = '/modern/index.html';
+        });
       });
     } else {
       const err = await registerRes.json();
@@ -174,12 +183,17 @@ const LoginCore = {
   /**
    * 登录成功处理
    */
-  _onLoginSuccess() {
+  async _onLoginSuccess() {
     sessionStorage.setItem('userId', this.userId);
     sessionStorage.setItem('masterKey', this.masterKey);
     if (this.authToken) {
       sessionStorage.setItem('authToken', this.authToken);
     }
+    // 🔐 清除旧缓存，防止残留数据污染（BUG-009 + BUG-020）
+    try { await clearAllCache(); } catch (e) {}
+    // 清除 localStorage 中的草稿和编辑器暂存状态
+    try { localStorage.removeItem('encrypted_notes_drafts'); } catch (e) {}
+    try { localStorage.removeItem('encrypted_notes_current_editor'); } catch (e) {}
     Utils.showAlert('验证成功！正在为你跳转...', 'success');
     setTimeout(() => {
       window.location.href = '/modern/index.html';
@@ -187,7 +201,12 @@ const LoginCore = {
   },
 
   /**
-   * 使用恢复码重置主密钥
+   * 使用恢复码重置主密钥（v2 一次性恢复码流程）
+   * 步骤：
+   *   1. verifyRecoveryCode 验证恢复码（后端标记为已使用）
+   *   2. 验证成功 → 生成新恢复码显示给用户
+   *   3. 用户确认保存新恢复码 → resetPasswordViaRecovery 重置密码
+   *   4. 重置后处于未解密状态，需用新密码重新登录
    */
   async resetWithRecoveryCode() {
     const recoveryCode = document.getElementById('recoveryCode').value.trim();
@@ -206,18 +225,39 @@ const LoginCore = {
     const recoveryCodeHash = await getKeyHash(recoveryCode);
 
     try {
-      const res = await resetPassword(API_BASE, recoveryCodeHash, newKeyHash);
-
-      if (res.ok) {
-        Utils.showAlert('密钥重置成功，请使用新密钥登录', 'success');
-        Utils.hideAllModals();
-        document.getElementById('recoveryCode').value = '';
-        document.getElementById('newMasterKey').value = '';
-        document.getElementById('master-key').focus();
-      } else {
-        const err = await res.json();
-        Utils.showAlert(err.err || '重置失败，请检查恢复码', 'error');
+      // 第 1 步：验证恢复码（一次性）
+      const verifyRes = await verifyRecoveryCode(API_BASE, recoveryCodeHash);
+      if (!verifyRes.ok) {
+        const err = await verifyRes.json();
+        Utils.showAlert(err.err || '恢复码无效或已被使用', 'error');
+        return;
       }
+      const verifyData = await verifyRes.json();
+      const userId = verifyData.userId;
+
+      // 第 2 步：生成新恢复码
+      const newRecoveryCode = Utils.generateRecoveryCode();
+      const newRecoveryCodeHash = await getKeyHash(newRecoveryCode);
+
+      // 第 3 步：显示新恢复码弹窗，用户确认后重置密码
+      this._showRecoveryCodeModal(newRecoveryCode, async () => {
+        try {
+          const resetRes = await resetPasswordViaRecovery(API_BASE, userId, newKeyHash, newRecoveryCodeHash);
+          if (resetRes.ok) {
+            Utils.showAlert('密钥重置成功，请使用新密钥登录', 'success');
+            Utils.hideAllModals();
+            document.getElementById('recoveryCode').value = '';
+            document.getElementById('newMasterKey').value = '';
+            document.getElementById('master-key').focus();
+          } else {
+            const err = await resetRes.json();
+            Utils.showAlert(err.err || '重置失败', 'error');
+          }
+        } catch (e) {
+          console.error(e);
+          Utils.showAlert('网络错误', 'error');
+        }
+      });
     } catch (e) {
       console.error(e);
       Utils.showAlert('网络错误', 'error');
@@ -257,6 +297,115 @@ const LoginCore = {
 
     document.body.appendChild(modal);
     document.getElementById('btnRecoverySaved').addEventListener('click', () => {
+      modal.remove();
+      if (typeof onConfirm === 'function') {
+        onConfirm();
+      }
+    });
+  },
+
+  /**
+   * 显示设置密码弹窗（注册后第二步）
+   * 用户需设置解密密码（AES-GCM 解密）和锁屏密码（Ctrl+L 解锁）
+   * @param {Function} onConfirm - 用户设置完成后的回调
+   */
+  _showSetupPasswordModal(onConfirm) {
+    const existing = document.getElementById('setupPasswordModal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'setupPasswordModal';
+    modal.className = 'fixed inset-0 bg-dark/80 backdrop-blur-sm z-[9999] flex items-center justify-center p-4';
+
+    modal.innerHTML = `
+      <div class="glass-effect rounded-2xl p-6 w-full max-w-md modal-enter">
+        <div class="text-center mb-6">
+          <div class="text-5xl mb-4 text-indigo-400"><i class="fa-solid fa-key"></i></div>
+          <h3 class="text-xl font-bold text-white mb-2">🔐 设置安全密码</h3>
+          <p class="text-gray-300 text-sm">请设置解密密码和锁屏密码，用于保护您的笔记内容</p>
+        </div>
+
+        <div class="mb-4">
+          <label class="block text-sm text-gray-300 mb-1">解密密码 <span class="text-red-400">*</span></label>
+          <p class="text-xs text-gray-500 mb-2">用于解密笔记内容，每次登录后需输入此密码才能查看明文</p>
+          <input type="password" id="setupDecryptKey" placeholder="输入解密密码（至少8位）"
+                 class="w-full px-3 py-2.5 rounded-lg bg-dark border border-dark-lighter text-white outline-none focus:border-indigo-500 transition-colors">
+          <div class="flex items-center mt-2">
+            <input type="checkbox" id="setupDecryptKeyToggle" class="rounded bg-dark-lighter border-gray-600 text-indigo-600 focus:ring-indigo-500">
+            <label for="setupDecryptKeyToggle" class="text-xs text-gray-400 ml-2">显示密码</label>
+          </div>
+        </div>
+
+        <div class="mb-6">
+          <label class="block text-sm text-gray-300 mb-1">锁屏密码 <span class="text-red-400">*</span></label>
+          <p class="text-xs text-gray-500 mb-2">用于 Ctrl+L 锁定后解锁，快捷恢复解密模式</p>
+          <input type="password" id="setupLockPassword" placeholder="输入锁屏密码（至少4位）"
+                 class="w-full px-3 py-2.5 rounded-lg bg-dark border border-dark-lighter text-white outline-none focus:border-indigo-500 transition-colors">
+          <div class="flex items-center mt-2">
+            <input type="checkbox" id="lockSameAsDecrypt" checked
+                   class="rounded bg-dark-lighter border-gray-600 text-indigo-600 focus:ring-indigo-500">
+            <label for="lockSameAsDecrypt" class="text-xs text-gray-400 ml-2">同解密密码</label>
+          </div>
+        </div>
+
+        <button id="btnConfirmPassword"
+                class="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3 rounded-lg font-medium transition-all touch-friendly">
+          <i class="fa-solid fa-check mr-2"></i> 确认并进入
+        </button>
+        <p id="setupPasswordError" class="text-xs text-red-400 text-center mt-2 hidden"></p>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    // 同解密密码勾选联动
+    const decryptInput = document.getElementById('setupDecryptKey');
+    const lockInput = document.getElementById('setupLockPassword');
+    const sameCheckbox = document.getElementById('lockSameAsDecrypt');
+
+    sameCheckbox.addEventListener('change', () => {
+      if (sameCheckbox.checked) {
+        lockInput.value = decryptInput.value;
+        lockInput.disabled = true;
+        lockInput.classList.add('opacity-50');
+      } else {
+        lockInput.disabled = false;
+        lockInput.classList.remove('opacity-50');
+      }
+    });
+
+    decryptInput.addEventListener('input', () => {
+      if (sameCheckbox.checked) {
+        lockInput.value = decryptInput.value;
+      }
+    });
+
+    // 显示/隐藏密码
+    document.getElementById('setupDecryptKeyToggle').addEventListener('change', function() {
+      decryptInput.type = this.checked ? 'text' : 'password';
+    });
+
+    document.getElementById('btnConfirmPassword').addEventListener('click', async () => {
+      const decryptKey = decryptInput.value.trim();
+      const lockPassword = lockInput.value.trim();
+      const errorEl = document.getElementById('setupPasswordError');
+
+      if (decryptKey.length < 8) {
+        errorEl.textContent = '解密密码至少需要8位';
+        errorEl.classList.remove('hidden');
+        return;
+      }
+      if (lockPassword.length < 4) {
+        errorEl.textContent = '锁屏密码至少需要4位';
+        errorEl.classList.remove('hidden');
+        return;
+      }
+
+      // 锁屏密码 hash 后存储（用于 Ctrl+L 解锁验证）
+      const lockHash = await hashPassword(lockPassword);
+      sessionStorage.setItem('lockPassword', lockHash);
+      // 解密密码不存 sessionStorage！用户将在主页点击"解密"按钮后手动输入
+
       modal.remove();
       if (typeof onConfirm === 'function') {
         onConfirm();

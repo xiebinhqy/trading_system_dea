@@ -1,0 +1,526 @@
+// services/event-manager.js — 事件监听管理
+'use strict';
+
+import AppState from "../core/state.js";
+import { Utils } from "../core/utils.js";
+import { API_BASE, createNoteV2, deleteNote as apiDeleteNote } from "../../../shared/api/index.js";
+import { encrypt } from "../../../shared/crypto/index.js";
+import { clearAllCache } from "../../../shared/utils/note-cache.js";
+
+let _logManager = null;
+let _toastManager = null;
+let _chartManager = null;
+let _noteEditor = null;
+let _dialogManager = null;
+let _dashboardUpdater = null;
+let _dataLoader = null;
+let _draftManager = null;
+let _eventLogger = null;
+let _profileManager = null;
+let _logoutManager = null;
+let _currentEditorState = null;
+let _autoLockManager = null;
+let _loadingOverlay = null;
+
+export function injectDeps(deps) {
+  _logManager = deps.logManager;
+  _toastManager = deps.toastManager;
+  _chartManager = deps.chartManager;
+  _noteEditor = deps.noteEditor;
+  _dialogManager = deps.dialogManager;
+  _dashboardUpdater = deps.dashboardUpdater;
+  _dataLoader = deps.dataLoader;
+  _draftManager = deps.draftManager;
+  _eventLogger = deps.eventLogger;
+  _profileManager = deps.profileManager;
+  _logoutManager = deps.logoutManager;
+  _currentEditorState = deps.currentEditorState;
+  _autoLockManager = deps.autoLockManager;
+  _loadingOverlay = deps.loadingOverlay;
+}
+
+export const EventManager = {
+  init() {
+    this.initNavTabs();
+    this.initNewNoteDropdown();
+    this.initDialogTriggers();
+    this.initDialogClosers();
+    this.initThemeToggle();
+    this.initLoginForm();
+    this.initTimeFilters();
+    this.initSecuritySettings();
+    this.initNewNoteUI();
+    this.initEscKey();
+    this.initProfileAndLogout();
+    this.initDecryptToggle();
+    this.initEncryptedModeGuard();
+    if (_dashboardUpdater) _dashboardUpdater.initTotalNotesDialogEvents();
+    if (_eventLogger) {
+      _eventLogger.initEventFilters();
+      _eventLogger.initLogManagerOverride();
+    }
+  },
+
+  initDecryptToggle() {
+    const btn = Utils.getElement('decrypt-toggle-btn');
+    if (!btn) return;
+    const state = AppState;
+    const updateIcon = () => {
+      const icon = btn.querySelector('i');
+      if (!icon) return;
+      if (state.isDecrypted) {
+        icon.className = 'fa-solid fa-eye';
+        btn.title = '已解密，点击重新加密';
+        btn.className = 'p-2 rounded-lg text-emerald-400 transition-colors relative';
+      } else {
+        icon.className = 'fa-solid fa-eye-slash';
+        btn.title = '未解密，点击输入解密密码';
+        btn.className = 'p-2 rounded-lg text-amber-400 animate-pulse transition-colors relative';
+      }
+    };
+    // 初始状态
+    updateIcon();
+    // 点击事件
+    btn.addEventListener('click', async () => {
+      if (state.isDecrypted) {
+        // 已解密 → 切换回加密模式
+        state.isDecrypted = false;
+        updateIcon();
+        // 重新加载数据（加密模式）
+        if (_dataLoader) {
+          _dataLoader.loadAll();
+        }
+        if (_toastManager) _toastManager.show('已切换回加密模式', 'info');
+      } else {
+        // 未解密 → 弹出解密对话框
+        showDecryptDialog(() => {
+          updateIcon();
+        });
+      }
+    });
+    // 数据看板说明卡片的解密按钮同步绑定
+    const dashBtn = Utils.getElement('decrypt-dashboard-btn');
+    if (dashBtn) {
+      dashBtn.addEventListener('click', async () => {
+        if (state.isDecrypted) {
+          state.isDecrypted = false;
+          updateIcon();
+          if (_dataLoader) _dataLoader.loadAll();
+          if (_toastManager) _toastManager.show('已切换回加密模式', 'info');
+        } else {
+          showDecryptDialog(() => updateIcon());
+        }
+      });
+    }
+
+    // 监听 AppState.isDecrypted 变更（通过轮询 storage 事件兼容解锁后更新）
+    window.addEventListener('storage', (e) => {
+      if (e.key === 'decryptKey' || e.key === 'isDecrypted') {
+        updateIcon();
+      }
+    });
+  },
+
+  initProfileAndLogout() {
+    const profileLink = Utils.getElement('profile-link');
+    if (profileLink) {
+      profileLink.addEventListener('click', function(e) {
+        e.preventDefault();
+        const parent = this.closest('.group');
+        if (parent) {
+          const dropdown = parent.querySelector('.absolute');
+          if (dropdown) dropdown.classList.add('hidden');
+        }
+        if (_profileManager) _profileManager.openDialog();
+      });
+    }
+    const logoutDropdownBtn = Utils.getElement('logout-dropdown-btn');
+    if (logoutDropdownBtn) {
+      logoutDropdownBtn.addEventListener('click', function(e) {
+        e.preventDefault();
+        if (_logoutManager) _logoutManager.logout();
+      });
+    }
+    const logoutBtn = Utils.getElement('logout-btn');
+    if (logoutBtn) {
+      logoutBtn.addEventListener('click', function(e) {
+        e.preventDefault();
+        if (_logoutManager) _logoutManager.logout();
+      });
+    }
+  },
+
+  initNavTabs() {
+    Utils.queryAll('.nav-tab').forEach(tab => {
+      tab.addEventListener('click', function() {
+        Utils.queryAll('.nav-tab').forEach(t => { t.classList.remove('text-indigo-400', 'border-b-2', 'border-indigo-400', 'font-medium'); t.classList.add('text-gray-400', 'hover:text-white'); });
+        this.classList.remove('text-gray-400', 'hover:text-white');
+        this.classList.add('text-indigo-400', 'border-b-2', 'border-indigo-400', 'font-medium');
+        Utils.queryAll('.page-content').forEach(p => { p.classList.add('hidden'); p.classList.remove('active'); });
+        const tabName = this.getAttribute('data-tab');
+        const pageId = tabName + '-page';
+        const page = Utils.getElement(pageId);
+        if (page) {
+          page.classList.remove('hidden');
+          setTimeout(() => page.classList.add('active'), 10);
+        } else {
+          const container = Utils.getElement('content-container');
+          if (container) {
+            const placeholder = document.createElement('div');
+            placeholder.className = 'page-content active p-5 flex items-center justify-center';
+            placeholder.id = pageId;
+            placeholder.style.minHeight = '60vh';
+            placeholder.innerHTML = `<div class="text-center"><div class="w-24 h-24 rounded-full bg-indigo-500/10 flex items-center justify-center mx-auto mb-6"><i class="fa-solid fa-tools text-indigo-400 text-4xl"></i></div><h2 class="text-2xl font-bold text-white mb-3">功能开发中</h2><p class="text-gray-400 text-lg mb-2">页面正在紧锣密鼓地开发中...</p><p class="text-gray-500 text-sm">敬请期待！</p></div>`;
+            container.appendChild(placeholder);
+            setTimeout(() => placeholder.classList.add('active'), 10);
+          }
+        }
+        if (pageId === 'analysis-page') {
+          setTimeout(() => { if (_chartManager) { _chartManager.initDashboardCharts(); _chartManager.initAnalysisCharts(); } }, 100);
+        }
+        if (_logManager) _logManager.info(`切换到${this.textContent}页面`);
+      });
+    });
+  },
+
+  initNewNoteDropdown() {
+    const toggle = Utils.getElement('new-note-toggle');
+    const dropdown = Utils.getElement('new-note-dropdown');
+    if (toggle && dropdown) {
+      toggle.addEventListener('click', (e) => { e.stopPropagation(); dropdown.classList.toggle('show'); });
+    }
+    document.addEventListener('click', (e) => {
+      if (dropdown && !e.target.closest('#new-note-container')) dropdown.classList.remove('show');
+    });
+  },
+
+  initDialogTriggers() {
+    Utils.queryAll('[data-dialog]').forEach(trigger => {
+      trigger.addEventListener('click', function(e) {
+        e.preventDefault();
+        const dialogId = this.getAttribute('data-dialog') + '-dialog';
+        const dialog = Utils.getElement(dialogId);
+        if (!dialog) return;
+        dialog.style.display = 'flex';
+        if (dialogId === 'category-dialog') {
+          const name = Utils.getAttr(this, 'data-category-name') || '分类';
+          if (_chartManager) _chartManager.updateCategoryDetail(name);
+        }
+        if (dialogId === 'new-note-dialog') {
+          if (_noteEditor) { _noteEditor.populateCategories(); _noteEditor.resetEditor(); _noteEditor._initTagDropdown(); }
+          _updateEditorDialogTitle('新建笔记');
+          if (_currentEditorState) _currentEditorState.startAutoSave();
+        }
+        if (_dashboardUpdater) _dashboardUpdater.populateDialog(dialogId);
+        if (_logManager) _logManager.info(`打开${this.textContent.trim()}对话框`);
+      });
+    });
+  },
+
+  initDialogClosers() {
+    Utils.queryAll('.dialog-close').forEach(btn => {
+      btn.addEventListener('click', function() {
+        if (_dialogManager) _dialogManager.close(this);
+      });
+    });
+    Utils.queryAll('.dialog-overlay').forEach(overlay => {
+      overlay.addEventListener('click', function(e) {
+        if (e.target === this && _dialogManager) _dialogManager.close(this);
+      });
+    });
+  },
+
+  initThemeToggle() {
+    const t = Utils.getElement('theme-toggle');
+    if (!t) return;
+    t.addEventListener('click', function() {
+      const icon = this.querySelector('i');
+      icon.classList.toggle('fa-sun');
+      icon.classList.toggle('fa-moon');
+      document.body.classList.toggle('dark');
+      if (_logManager) _logManager.info('切换主题');
+    });
+  },
+
+  initLoginForm() {
+    const f = Utils.getElement('login-form');
+    if (!f) return;
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const pwd = Utils.getElement('password');
+      if (pwd && pwd.value) {
+        if (_logManager) _logManager.success('登录成功');
+        if (_toastManager) _toastManager.show('登录成功', 'success');
+      } else {
+        if (_logManager) _logManager.error('请输入密码');
+        if (_toastManager) _toastManager.show('请输入密码', 'error');
+      }
+    });
+  },
+
+  initTimeFilters() {
+    Utils.queryAll('.time-filter').forEach(btn => {
+      btn.addEventListener('click', function() {
+        Utils.queryAll('.time-filter').forEach(b => { b.classList.remove('bg-indigo-600', 'text-white'); b.classList.add('hover:bg-dark-lighter'); });
+        this.classList.remove('hover:bg-dark-lighter');
+        this.classList.add('bg-indigo-600', 'text-white');
+        if (_chartManager) _chartManager.updateTrendFilter(Utils.getAttr(this, 'data-period') || 'month');
+        if (_logManager) _logManager.info(`切换到${this.textContent}视图`);
+      });
+    });
+  },
+
+  initSecuritySettings() {
+    const lockSelect = Utils.getElement('settings-lock-timeout');
+    const saveBtn = Utils.getElement('settings-save-security');
+    if (lockSelect) {
+      if (_autoLockManager) {
+        const currentTimeout = _autoLockManager.getTimeout();
+        lockSelect.value = String(currentTimeout);
+      }
+      lockSelect.addEventListener('change', function() {
+        const minutes = parseInt(this.value);
+        if (_autoLockManager) _autoLockManager.updateTimeout(minutes);
+        if (_logManager) _logManager.info(`设置锁定时长: ${minutes} 分钟`);
+      });
+    }
+    if (saveBtn) {
+      saveBtn.addEventListener('click', function() {
+        if (!lockSelect) return;
+        const minutes = parseInt(lockSelect.value);
+        if (_autoLockManager) _autoLockManager.updateTimeout(minutes);
+        if (_toastManager) _toastManager.show(`锁定时间已设置为 ${minutes === 0 ? '永不锁定' : minutes + ' 分钟'}`, 'success');
+        if (_logManager) _logManager.info(`保存锁定时长设置: ${minutes} 分钟`);
+      });
+    }
+  },
+
+  initNewNoteUI() {
+    // 工具栏按钮
+    Utils.queryAll('#editor-toolbar .toolbar-btn').forEach(btn => {
+      btn.addEventListener('click', function() {
+        const cmd = this.getAttribute('data-cmd');
+        const value = this.getAttribute('data-value') || null;
+        const editor = Utils.getElement('new-note-editor');
+        if (!editor) return;
+        editor.focus();
+        if (cmd === 'insertImage') { const url = prompt('请输入图片URL:'); if (url) document.execCommand('insertImage', false, url); return; }
+        if (cmd === 'createLink') { const url = prompt('请输入链接URL:'); if (url) document.execCommand('createLink', false, url); return; }
+        if (cmd === 'heading') { document.execCommand('formatBlock', false, value || '<h2>'); return; }
+        document.execCommand(cmd, false, value);
+        this.classList.add('bg-indigo-500/30', 'text-white');
+        setTimeout(() => this.classList.remove('bg-indigo-500/30', 'text-white'), 300);
+      });
+    });
+    // 编辑器鼠标/键盘事件跟踪工具栏状态
+    const editor = Utils.getElement('new-note-editor');
+    if (editor) {
+      editor.addEventListener('mouseup', () => {});
+      editor.addEventListener('keyup', () => {});
+    }
+    // 保存按钮
+    const saveBtn = Utils.getElement('new-note-save');
+    const saveDraftBtn = Utils.getElement('new-note-save-draft');
+    if (saveBtn) saveBtn.addEventListener('click', () => { if (_noteEditor) _noteEditor.saveNote(); });
+    if (saveDraftBtn) saveDraftBtn.addEventListener('click', () => { if (_noteEditor) _noteEditor.saveNote('draft'); });
+    // 保存选项对话框
+    Utils.queryAll('.save-options-close').forEach(btn => {
+      btn.addEventListener('click', () => { const od = Utils.getElement('save-options-dialog'); if (od) od.style.display = 'none'; });
+    });
+    const sad = Utils.getElement('save-as-draft-btn');
+    if (sad) sad.addEventListener('click', () => { if (_noteEditor) _noteEditor.saveNote('draft'); });
+    const saf = Utils.getElement('save-as-formal-btn');
+    if (saf) saf.addEventListener('click', () => { if (_noteEditor) _noteEditor.saveNote('formal'); });
+    // 分享
+    const sb = Utils.getElement('new-note-share-btn');
+    if (sb) sb.addEventListener('click', () => { const sd = Utils.getElement('share-dialog'); if (sd) sd.style.display = 'flex'; });
+    const gs = Utils.getElement('share-generate-btn');
+    if (gs) gs.addEventListener('click', () => { if (_noteEditor) _noteEditor.generateShareLink(); });
+    const cb = Utils.getElement('share-copy-btn');
+    if (cb) cb.addEventListener('click', () => { const input = Utils.getElement('share-link-input'); if (input && input.value) navigator.clipboard.writeText(input.value).then(() => { if (_toastManager) _toastManager.show('已复制到剪贴板', 'success'); }); });
+    const db = Utils.getElement('new-note-delete-btn');
+    if (db) db.addEventListener('click', () => { if (confirm('确认清空所有内容？')) { if (_noteEditor) _noteEditor.resetEditor(); if (_toastManager) _toastManager.show('已清空', 'info'); } });
+    // 版本历史
+    const vhBtn = Utils.getElement('version-history-btn');
+    if (vhBtn) {
+      vhBtn.addEventListener('click', async () => {
+        const noteId = window._editingNoteId;
+        if (!noteId) { if (_toastManager) _toastManager.show('请先打开一篇笔记再查看版本历史', 'info'); return; }
+        const { showVersionHistory } = await import("../version-history.js");
+        showVersionHistory({
+          apiBase: API_BASE,
+          userId: AppState.userId,
+          noteId: noteId,
+          masterKey: AppState.masterKey,
+          onRestore: (restored) => {
+            const titleEl = Utils.getElement('new-note-title');
+            const editorEl = Utils.getElement('new-note-editor');
+            if (titleEl) titleEl.value = restored.title || '';
+            if (editorEl) editorEl.innerHTML = restored.content || '';
+            if (_toastManager) _toastManager.show('版本已恢复到编辑器，请记得保存', 'success');
+          }
+        });
+      });
+    }
+    // 新建分类按钮（包装一层以兼容 category-manager 的带参版本）
+    const saveNewCategoryBtn = Utils.getElement('save-new-category') || Utils.getElement('create-category-btn');
+    if (saveNewCategoryBtn) {
+      saveNewCategoryBtn.addEventListener('click', function() {
+        _saveNewCategory(
+          (Utils.getElement('new-category-name')?.value || '').trim(),
+          window._selectedCategoryColor || '#3b82f6'
+        );
+      });
+    }
+    // 分类颜色选择
+    const colorPicker = Utils.getElement('category-color-picker');
+    if (colorPicker) {
+      let selectedColor = '#3b82f6';
+      colorPicker.querySelectorAll('button').forEach(btn => {
+        btn.addEventListener('click', function() {
+          colorPicker.querySelectorAll('button').forEach(b => b.classList.remove('ring-2', 'ring-offset-2', 'ring-offset-dark-light'));
+          this.classList.add('ring-2', 'ring-offset-2', 'ring-offset-dark-light');
+          selectedColor = this.getAttribute('data-color') || '#3b82f6';
+          window._selectedCategoryColor = selectedColor;
+        });
+      });
+      const firstColorBtn = colorPicker.querySelector('button');
+      if (firstColorBtn) {
+        firstColorBtn.classList.add('ring-2', 'ring-offset-2', 'ring-offset-dark-light');
+        selectedColor = firstColorBtn.getAttribute('data-color') || '#3b82f6';
+      }
+      window._selectedCategoryColor = selectedColor;
+    }
+    // 新建分类入口
+    const newCategoryFromBtn = Utils.getElement('new-category-from-btn');
+    if (newCategoryFromBtn) newCategoryFromBtn.addEventListener('click', function(e) {
+      e.preventDefault();
+      _openNewCategoryDialog();
+      const dropdown = Utils.getElement('new-note-dropdown');
+      if (dropdown) dropdown.classList.remove('show');
+    });
+    const sidebarNewCat = Utils.getElement('sidebar-new-category');
+    if (sidebarNewCat) sidebarNewCat.addEventListener('click', function(e) {
+      e.preventDefault();
+      _openNewCategoryDialog();
+    });
+    // 预览编辑按钮
+    const previewEditBtn = Utils.getElement('preview-edit-btn');
+    if (previewEditBtn) {
+      previewEditBtn.addEventListener('click', function() {
+        const dialog = Utils.getElement('preview-dialog');
+        if (dialog) dialog.style.display = 'none';
+        const titleEl = Utils.getElement('preview-dialog-title');
+        if (titleEl && titleEl._noteId) {
+          _editNote(titleEl._noteId);
+        }
+      });
+    }
+    // 一键保存/删除草稿
+    const draftsSaveAllBtn = Utils.getElement('drafts-save-all-btn');
+    if (draftsSaveAllBtn) {
+      draftsSaveAllBtn.addEventListener('click', async function() {
+        const drafts = (_draftManager ? _draftManager.getAll() : []).filter(d => d.status !== 'saved');
+        if (drafts.length === 0) { if (_toastManager) _toastManager.show('没有需要保存的草稿', 'info'); return; }
+        if (!confirm(`即将一键保存 ${drafts.length} 篇草稿到云端，是否继续？`)) return;
+        const state = AppState;
+        const results = await Promise.allSettled(drafts.map(async (draft) => {
+          try {
+            const tagsData = draft.tags ? JSON.stringify(draft.tags.split(',').map(t => t.trim()).filter(Boolean)) : '';
+            const [titleCipher, contentCipher, categoryCipher, tagsCipher] = await Promise.all([
+              encrypt(draft.title, state.masterKey), encrypt(draft.content, state.masterKey),
+              encrypt(draft.category, state.masterKey), tagsData ? encrypt(tagsData, state.masterKey) : Promise.resolve('')
+            ]);
+            const noteId = draft.noteId || crypto.randomUUID();
+            const res = await createNoteV2(API_BASE, state.userId, { id: noteId, title_cipher: titleCipher, ciphertext: contentCipher, category_cipher: categoryCipher, tags_cipher: tagsCipher });
+            if (res.ok) { if (_draftManager) _draftManager.delete(draft.id); return 'success'; }
+            return 'fail';
+          } catch (e) { return 'fail'; }
+        }));
+        const successCount = results.filter(r => r.value === 'success').length;
+        const failCount = results.filter(r => r.value === 'fail').length;
+        if (_toastManager) _toastManager.show(`一键保存完成：成功 ${successCount} 篇，失败 ${failCount} 篇`, failCount > 0 ? 'warning' : 'success');
+        if (_draftManager) _draftManager.refreshDisplay();
+        await clearAllCache();
+        if (_dataLoader) await _dataLoader.loadAll();
+        if (_dashboardUpdater) _dashboardUpdater.refreshAll();
+        if (Utils.getElement('total-notes-dialog')?.style.display === 'flex') {
+          if (_dashboardUpdater) _dashboardUpdater._populateNotesDialog();
+        }
+      });
+    }
+    const draftsClearAllBtn = Utils.getElement('drafts-clear-all-btn');
+    if (draftsClearAllBtn) {
+      draftsClearAllBtn.addEventListener('click', async function() {
+        const drafts = (_draftManager ? _draftManager.getAll() : []).filter(d => d.status !== 'saved');
+        if (drafts.length === 0) { if (_toastManager) _toastManager.show('没有需要清空的草稿', 'info'); return; }
+        if (!confirm(`确认要清空 ${drafts.length} 篇草稿吗？已有笔记的草稿将移入回收站。`)) return;
+        let trashCount = 0;
+        const state = AppState;
+        for (const draft of drafts) {
+          if (draft.noteId) {
+            try { const res = await apiDeleteNote(API_BASE, state.userId, draft.noteId); if (res.ok) trashCount++; } catch(e) {}
+          }
+          if (_draftManager) _draftManager.delete(draft.id);
+        }
+        let msg = `已清理 ${drafts.length} 篇草稿`;
+        if (trashCount > 0) msg += `,其中 ${trashCount} 篇已移入回收站`;
+        if (_toastManager) _toastManager.show(msg, 'success');
+        if (_draftManager) _draftManager.refreshDisplay();
+        if (trashCount > 0 && _dataLoader) await _dataLoader.loadAll();
+      });
+    }
+  },
+
+  /**
+   * 加密模式下阻止所有编辑操作并弹窗提示
+   */
+  initEncryptedModeGuard() {
+    const state = AppState;
+    const blockMsg = '请先解密笔记内容（点击说明卡片右上角"解密密匙"按钮）后再进行此操作';
+    document.addEventListener('click', function(e) {
+      if (state.isDecrypted) return;
+      const target = e.target.closest('button');
+      if (!target) return;
+      const editSelectors = [
+        '[data-dialog="new-note"]', '#new-category-from-btn', '#sidebar-new-category',
+        '#new-note-save', '#new-note-save-draft', '#save-as-draft-btn', '#save-as-formal-btn',
+        '.note-preview-btn', '.note-history-btn', '.note-delete-btn', '#preview-edit-btn',
+        '#drafts-save-all-btn', '#drafts-clear-all-btn', '#edit-category-save-btn',
+        '#edit-tag-save-btn', '#create-category-btn', '#new-note-share-btn', '#new-note-delete-btn',
+        '.trash-restore-btn', '.trash-permanent-delete-btn', '.trash-restore-all-btn',
+        '.trash-delete-all-btn', '.trash-clear-btn', '.cat-edit-btn', '.cat-delete-btn',
+        '.tag-edit-btn', '.tag-delete-btn'
+      ];
+      for (const sel of editSelectors) {
+        if (target.matches(sel) || target.closest(sel)) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (_toastManager) _toastManager.show(blockMsg, 'warning');
+          return;
+        }
+      }
+    }, true);
+  },
+
+  initEscKey() {
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (_dialogManager) _dialogManager.closeAll();
+        const od = Utils.getElement('save-options-dialog'); if (od) od.style.display = 'none';
+        const sd = Utils.getElement('share-dialog'); if (sd) sd.style.display = 'none';
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'l' || e.key === 'L')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (_logManager) _logManager.info('触发快捷键锁定 (Ctrl+L)');
+        if (_autoLockManager) _autoLockManager._immediateLock();
+      }
+    });
+  }
+};
+
+// 从 category-manager 和 standalone-functions 导入
+import { _openNewCategoryDialog, _saveNewCategory } from "../components/category-manager.js";
+import { _editNote, _updateEditorDialogTitle, switchToClassic } from "./standalone-functions.js";
+import { showDecryptDialog } from "./dialog-manager.js";

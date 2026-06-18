@@ -9,7 +9,7 @@
  */
 
 import { getKeyHash, encrypt, decrypt } from "../shared/crypto/index.js";
-import { API_BASE, loginUser, registerUser, resetPassword, fetchNotes, saveNote, deleteNote, batchDeleteNotes, fetchCategories, saveCategory, removeCategory, createShareLink, fetchShareByKey } from "../shared/api/index.js";
+import { API_BASE, loginUser, registerUser, resetPassword, fetchNotes, fetchNotesPaginated, saveNote, createNoteV2, updateNoteV2, deleteNote, batchDeleteNotes, fetchCategories, saveCategory, updateCategory, removeCategory, createShareLink, fetchShareByKey } from "../shared/api/index.js";
 
 // ====================== 全局状态 ======================
 let masterKey = "", userId = "";
@@ -218,6 +218,7 @@ function extractCleanTags(tagsArray) {
 
 // ====================== 分类颜色管理 ======================
 function getCategoryColorIndex(catId) {
+  if (!catId || typeof catId !== 'string') return 0;
   let hash = 0;
   for (let i = 0; i < catId.length; i++) {
     hash = ((hash << 5) - hash) + catId.charCodeAt(i);
@@ -1050,7 +1051,7 @@ async function loginOrRegister() {
 
     if (loginRes.ok) {
       const data = await loginRes.json();
-      userId = data.user_id;
+      userId = data.userId;
       // 保存登录状态到 sessionStorage，支持刷新后恢复
       sessionStorage.setItem('userId', userId);
       sessionStorage.setItem('masterKey', masterKey);
@@ -1060,7 +1061,7 @@ async function loginOrRegister() {
 
       if (registerRes.ok) {
         const data = await registerRes.json();
-        userId = data.user_id;
+        userId = data.userId;
         // 保存登录状态到 sessionStorage，支持刷新后恢复
         sessionStorage.setItem('userId', userId);
         sessionStorage.setItem('masterKey', masterKey);
@@ -1201,46 +1202,70 @@ function logout() {
 
 const loadAllData = requireAuth(async function() {
   try {
-    const [catRes, notesRes] = await Promise.all([
-      fetchCategories(API_BASE, userId),
-      fetchNotes(API_BASE, userId)
-    ]);
-
-    const encryptedCats = await catRes.json();
+    // 使用 v2 API 获取分类（与Modern UI保持一致）
+    const catRes = await fetchCategories(API_BASE, userId);
+    const catData = await catRes.json();
+    // v2 API 返回格式: { data: [...] }
+    const encryptedCats = catData?.data || catData || [];
     const newCategories = [];
-    for (const cat of encryptedCats) {
-      const decryptedName = await decrypt(cat.name_cipher, masterKey);
-      newCategories.push({ id: cat.id, name: decryptedName || '未命名分类' });
+    if (Array.isArray(encryptedCats)) {
+      for (const cat of encryptedCats) {
+        if (!cat || !cat.name_cipher) {
+          console.warn('[经典版] 分类数据格式异常:', cat);
+          continue;
+        }
+        const decryptedName = await decrypt(cat.name_cipher, masterKey);
+        const catId = cat.id || `cat_${cat.name_cipher.substring(0, 8)}`;
+        newCategories.push({ id: catId, name: decryptedName || '未命名分类' });
+      }
+    } else {
+      console.warn('[经典版] 分类API返回非数组:', encryptedCats);
     }
     categories = newCategories;
 
-    const encryptedNotes = await notesRes.json();
+    // 使用 v2 API 分页获取笔记（与Modern UI保持一致）
+    const notesRes = await fetchNotesPaginated(API_BASE, userId, {
+      page: 1,
+      limit: 500,
+      includeContent: true  // 经典页需要内容，方便预览
+    });
+    const notesData = await notesRes.json();
+    // v2 API 返回格式: { notes: [...], total, page, limit, hasMore }
+    const encryptedNotes = notesData?.notes || notesData?.data || (Array.isArray(notesData) ? notesData : []);
     const newNotes = [];
-    for (const note of encryptedNotes) {
-      // 只解密标题、分类和标签，内容按需懒加载
-      const decryptedTitle = await decrypt(note.title_cipher, masterKey);
-      const decryptedCategory = await decrypt(note.category_cipher, masterKey);
-      const decryptedTags = await decrypt(note.tags_cipher, masterKey);
-      
-      let parsedTags = [];
-      try {
-        parsedTags = decryptedTags ? JSON.parse(decryptedTags) : [];
-        if (!Array.isArray(parsedTags)) parsedTags = [];
-      } catch (e) { parsedTags = []; }
+    if (Array.isArray(encryptedNotes)) {
+      for (const note of encryptedNotes) {
+        if (!note || !note.id) {
+          console.warn('[经典版] 笔记数据格式异常:', note);
+          continue;
+        }
+        // 只解密标题、分类和标签，内容按需懒加载
+        const decryptedTitle = await decrypt(note.title_cipher || '', masterKey);
+        const decryptedCategory = await decrypt(note.category_cipher || '', masterKey);
+        const decryptedTags = await decrypt(note.tags_cipher || '', masterKey);
+        
+        let parsedTags = [];
+        try {
+          parsedTags = decryptedTags ? JSON.parse(decryptedTags) : [];
+          if (!Array.isArray(parsedTags)) parsedTags = [];
+        } catch (e) { parsedTags = []; }
 
-      const meta = decodeMetaFromTags(parsedTags);
-      newNotes.push({
-        id: note.id,
-        title: decryptedTitle || '无标题',
-        content: '',           // 内容懒加载，打开笔记时解密
-        _encryptedContent: note.ciphertext || '', // 保存密文供后续按需解密
-        category: decryptedCategory || '',
-        tags: parsedTags,
-        meta: meta,
-        revision_count: note.revision_count || 0,
-        created_at: note.created_at || Date.now(),
-        updated_at: note.updated_at || Date.now()
-      });
+        const meta = decodeMetaFromTags(parsedTags);
+        newNotes.push({
+          id: note.id,
+          title: decryptedTitle || '无标题',
+          content: '',           // 内容懒加载，打开笔记时解密
+          _encryptedContent: note.ciphertext || '', // 保存密文供后续按需解密
+          category: decryptedCategory || '',
+          tags: parsedTags,
+          meta: meta,
+          revision_count: note.revision_count || 0,
+          created_at: note.created_at || Date.now(),
+          updated_at: note.updated_at || Date.now()
+        });
+      }
+    } else {
+      console.warn('[经典版] 笔记API返回非数组:', encryptedNotes);
     }
     notes = newNotes;
     renderCategories();
@@ -1333,7 +1358,8 @@ const editCategory = requireAuth(async function(catId) {
   if (existingCat) { showToast('该分类已存在', 'warning'); return; }
   
   const name_cipher = await encrypt(newName, masterKey);
-  await saveCategory(API_BASE, userId, { id: catId, name_cipher });
+  // 使用 v2 API 更新分类（PUT /api/categories/:id），与Modern UI保持一致
+  await updateCategory(API_BASE, userId, catId, { name_cipher, color: '#6366f1' });
   await loadAllData();
   showToast('✅ 分类修改成功');
 });
@@ -1515,6 +1541,21 @@ async function ensureNoteContentLoaded(note) {
   if (note._encryptedContent) {
     note.content = await decrypt(note._encryptedContent, masterKey) || '';
     delete note._encryptedContent; // 释放密文内存
+  }
+  // 如果还是没有内容（KV缓存未返回ciphertext），则从后端按 ID 单独获取完整笔记内容
+  if (!note.content) {
+    try {
+      const noteRes = await fetchNoteById(API_BASE, userId, note.id);
+      if (noteRes.ok) {
+        const noteData = await noteRes.json();
+        const rawNote = noteData.note || noteData;
+        if (rawNote && rawNote.ciphertext) {
+          note.content = await decrypt(rawNote.ciphertext, masterKey) || '';
+        }
+      }
+    } catch (e) {
+      console.error('[经典版] 获取笔记内容失败:', e);
+    }
   }
   return note;
 }
@@ -2583,4 +2624,3 @@ function switchToModern(page = 'login') {
 window.switchToModern = switchToModern;
 
 window.loadAllData = loadAllData;
-发现未保存的编辑草稿
