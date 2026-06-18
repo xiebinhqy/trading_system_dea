@@ -169,10 +169,10 @@ export const DataLoader = {
         const decryptedName = await decrypt(cat.name_cipher, state.decryptKey).catch(() => '未命名分类');
         catList.push({ id: catId, name: decryptedName || '未命名分类', color: cat.color || '' });
       } else {
-        // 加密模式：分类名显示密文（1/4长度）
+        // 加密模式：分类名显示密文前半段（保持页面样式，不截断）
         const cipherName = cat.name_cipher || '';
-        const quarterLen = Math.max(1, Math.floor(cipherName.length / 4));
-        const displayName = cipherName.substring(0, quarterLen) + '...';
+        const halfLen = Math.max(4, Math.floor(cipherName.length / 2));
+        const displayName = cipherName.substring(0, halfLen);
         catList.push({ id: catId, name: displayName, color: cat.color || '', _isEncrypted: true });
       }
     }
@@ -268,18 +268,27 @@ export const DataLoader = {
             revision_count: note.revision_count ?? 1
           });
         } else {
-          // 加密模式：保留密文作为标题显示（截断格式 - 显示1/4长度）
+          // 加密模式：显示密文前半段（保持页面样式完整）
           const cipherTitle = note.title_cipher || note.title || '';
-          const quarterLen = Math.max(1, Math.floor(cipherTitle.length / 4));
-          const displayText = cipherTitle.length > 4 ? cipherTitle.substring(0, quarterLen) + '...' : (cipherTitle || '(加密内容)');
+          const halfTitleLen = Math.max(4, Math.floor(cipherTitle.length / 2));
+          const displayTitle = cipherTitle.length > 4 ? cipherTitle.substring(0, halfTitleLen) : (cipherTitle || '');
+
+          const cipherCategory = note.category_cipher || '';
+          const halfCatLen = Math.max(4, Math.floor(cipherCategory.length / 2));
+          const displayCategory = cipherCategory.length > 4 ? cipherCategory.substring(0, halfCatLen) : '';
+
+          const cipherTags = note.tags_cipher || '';
+          const halfTagsLen = Math.max(4, Math.floor(cipherTags.length / 2));
+          const displayTags = cipherTags.length > 4 ? [cipherTags.substring(0, halfTagsLen)] : [];
+
           results.push({
             id: note.id,
-            title: displayText,
+            title: displayTitle || '(加密内容)',
             content: "",
-            category: note.category_cipher || '🔒',
-            categoryId: note.category_cipher || '',
-            tags: [],
-            tagsStr: '',
+            category: displayCategory,
+            categoryId: cipherCategory,
+            tags: displayTags,
+            tagsStr: displayTags.join(', '),
             _isEncrypted: true,
             _rawTitleCipher: note.title_cipher || note.title || '',
             updated_at: new Date(note.updated_at).getTime(),
