@@ -95,16 +95,14 @@ export const DataLoader = {
       if (!hasCache) _loadingOverlay.show('正在解密笔记', `正在解密 ${rawNotes.length} 篇笔记...`);
       state.allNotes = await this.decryptNotes(rawNotes);
 
-      if (!hasCache) _loadingOverlay.show('正在渲染页面', '正在更新数据看板和图表...');
-      if (!hasCache) {
-        _dashboardUpdater.updateStats();
-        _dashboardUpdater.updateRecentUpdates();
-        _dashboardUpdater.updateRecentActivity();
-        if (_chartManager) _chartManager.updateCategoryPieChart();
-        if (_chartManager) _chartManager.updateTrendChart();
-        if (_chartManager) _chartManager.initDashboardCharts();
-        _sidebarManager.renderCategories();
-      }
+      // 🔐 始终刷新 UI（无论是首次加载还是解密后重新加载）
+      _dashboardUpdater.updateStats();
+      _dashboardUpdater.updateRecentUpdates();
+      _dashboardUpdater.updateRecentActivity();
+      if (_chartManager) _chartManager.updateCategoryPieChart();
+      if (_chartManager) _chartManager.updateTrendChart();
+      if (_chartManager) _chartManager.initDashboardCharts();
+      _sidebarManager.renderCategories();
 
       try {
         await Promise.all([
@@ -185,15 +183,24 @@ export const DataLoader = {
   async reDecryptAllNotes() {
     const state = AppState;
     if (!state.isDecrypted || !state.decryptKey) return;
-    // 从 API 重新获取原始加密数据
+    // 从 API 重新获取原始加密数据（笔记 + 分类）
     try {
-      const [notesRes] = await Promise.all([
-        fetchNotesPaginated(API_BASE, state.userId, { page: 1, limit: 500, includeContent: false })
+      const [notesRes, categoriesRes] = await Promise.all([
+        fetchNotesPaginated(API_BASE, state.userId, { page: 1, limit: 500, includeContent: false }),
+        fetchCategories(API_BASE, state.userId)
       ]);
       if (!notesRes.ok) throw new Error('获取笔记失败');
+      if (!categoriesRes.ok) throw new Error('获取分类失败');
+      
       const notesData = await notesRes.json();
       const rawNotes = notesData.notes || notesData || [];
+      const rawCategories = await categoriesRes.json();
+      
+      // 重新解密分类和笔记
+      state.allCategories = await this.decryptCategories(rawCategories);
+      state.allCategories = this._deduplicateCategories(state.allCategories);
       state.allNotes = await this.decryptNotes(rawNotes);
+      
       // 刷新 UI
       if (_dashboardUpdater) {
         _dashboardUpdater.updateStats();
@@ -206,7 +213,12 @@ export const DataLoader = {
         _chartManager.initDashboardCharts();
       }
       if (_sidebarManager) _sidebarManager.renderCategories();
-      try { await setCachedNotes(state.allNotes); } catch (e) {}
+      try { 
+        await Promise.all([
+          setCachedNotes(state.allNotes),
+          setCachedCategories(state.allCategories)
+        ]);
+      } catch (e) {}
     } catch (e) {
       console.error('重新解密失败:', e);
     }
