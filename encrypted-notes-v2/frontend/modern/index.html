@@ -738,7 +738,36 @@
             <!-- 关于 -->
             <div class="bg-dark-light rounded-xl p-6 border border-dark-lighter settings-content hidden" data-settings-content="about">
               <h2 class="text-lg font-semibold text-white mb-6">关于</h2>
-              <p class="text-gray-400 text-sm">我的加密笔记 v6.1.1</p>
+              <div class="space-y-4">
+                <div class="flex justify-between items-center py-3 border-b border-dark-lighter">
+                  <span class="text-gray-400">应用名称</span>
+                  <span class="text-white font-medium">Encrypted Notes v2</span>
+                </div>
+                <div class="flex justify-between items-center py-3 border-b border-dark-lighter">
+                  <span class="text-gray-400">版本号</span>
+                  <span class="text-white font-medium">v6.2.0</span>
+                </div>
+                <div class="flex justify-between items-center py-3 border-b border-dark-lighter">
+                  <span class="text-gray-400">加密算法</span>
+                  <span class="text-emerald-400 font-medium">AES-256-GCM</span>
+                </div>
+                <div class="flex justify-between items-center py-3 border-b border-dark-lighter">
+                  <span class="text-gray-400">密钥派生</span>
+                  <span class="text-emerald-400 font-medium">PBKDF2 + SHA-256</span>
+                </div>
+                <div class="flex justify-between items-center py-3 border-b border-dark-lighter">
+                  <span class="text-gray-400">数据存储</span>
+                  <span class="text-white font-medium">Cloudflare D1 (SQLite)</span>
+                </div>
+                <div class="flex justify-between items-center py-3 border-b border-dark-lighter">
+                  <span class="text-gray-400">用户标识</span>
+                  <span id="about-user-id" class="text-gray-300 font-mono text-sm">-</span>
+                </div>
+                <div class="flex justify-between items-center py-3">
+                  <span class="text-gray-400">运行环境</span>
+                  <span id="about-environment" class="text-white font-medium">Web Browser</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
