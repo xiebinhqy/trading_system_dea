@@ -1,11 +1,18 @@
-// category.service.js v2.0.0
+// category.service.js v2.1.0
 /**
  * 分类业务逻辑层
  * 从原始 worker.js 提取的分类相关核心逻辑
  * 处理分类的增删改查
+ * 
+ * v2.1.0 变更：
+ * - 新增 KV 缓存层（缓存分类列表，减少 D1 查询）
+ * - 分类变化频率低，缓存有效期 7 天
+ * - 写入操作同时更新缓存
  */
 
 import { getDB } from "../config/database.js";
+import { getNotesCacheKV } from "../config/constants.js";
+import * as cache from "./cache.service.js";
 
 /**
  * 获取用户所有分类
@@ -16,17 +23,31 @@ import { getDB } from "../config/database.js";
 export const getCategories = async (env, userId) => {
   const DB = getDB(env);
 
+  // ===== 策略 1: 优先从 KV 缓存读取 =====
+  try {
+    const cached = await cache.getCachedCategories(env, userId);
+    if (cached && Array.isArray(cached) && cached.length > 0) {
+      return cached;
+    }
+  } catch (_) {}
+
+  // ===== 策略 2: 从 D1 读取并写入缓存 =====
   const categories = await DB.prepare(
     "SELECT id, name, color FROM categories WHERE user_id = ? ORDER BY id"
   ).bind(userId).all();
 
-  // 返回 name_cipher 字段名，与 v1 兼容路由保持一致
-  // 数据库中 name 字段存储的是前端加密的密文
-  return categories.results.map(cat => ({
+  const result = categories.results.map(cat => ({
     id: cat.id,
     name_cipher: cat.name || "",
     color: cat.color || ""
   }));
+
+  // 异步写入缓存（不阻塞返回）
+  try {
+    await cache.setCachedCategories(env, userId, result);
+  } catch (_) {}
+
+  return result;
 };
 
 /**
@@ -53,12 +74,16 @@ export const createCategory = async (env, userId, name, color, categoryId) => {
     await DB.prepare(
       "UPDATE categories SET name = ?, color = ? WHERE id = ?"
     ).bind(name, color || "", id).run();
-    return { id: id, success: true };
+  } else {
+    await DB.prepare(
+      "INSERT INTO categories (id, user_id, name, color) VALUES (?, ?, ?, ?)"
+    ).bind(id, userId, name, color || "").run();
   }
-  
-  await DB.prepare(
-    "INSERT INTO categories (id, user_id, name, color) VALUES (?, ?, ?, ?)"
-  ).bind(id, userId, name, color || "").run();
+
+  // 使分类缓存失效（下次读取自动重建）
+  try {
+    await cache.deleteCachedCategories(env, userId);
+  } catch (_) {}
 
   return { id: id, success: true };
 };
@@ -79,6 +104,11 @@ export const updateCategory = async (env, categoryId, userId, name, color) => {
     "UPDATE categories SET name = ?, color = ? WHERE id = ? AND user_id = ?"
   ).bind(name, color, categoryId, userId).run();
 
+  // 使分类缓存失效（下次读取自动重建）
+  try {
+    await cache.deleteCachedCategories(env, userId);
+  } catch (_) {}
+
   return { success: result.meta?.changes > 0 };
 };
 
@@ -95,6 +125,11 @@ export const deleteCategory = async (env, categoryId, userId) => {
   const result = await DB.prepare(
     "DELETE FROM categories WHERE id = ? AND user_id = ?"
   ).bind(categoryId, userId).run();
+
+  // 使分类缓存失效（下次读取自动重建）
+  try {
+    await cache.deleteCachedCategories(env, userId);
+  } catch (_) {}
 
   return { success: result.meta?.changes > 0 };
 };

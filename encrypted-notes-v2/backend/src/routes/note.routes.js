@@ -159,8 +159,9 @@ const handleUpdateNote = async (env, noteId, userId, body) => {
     // 更新前自动创建版本记录（保存当前内容作为历史版本）
     try {
       const DB = getDB(env);
+      // 🚀 优化：只查询必要的字段，使用更精简的查询
       const existing = await DB.prepare(
-        "SELECT id, title, content, category, tags FROM notes WHERE id = ? AND user_id = ?"
+        "SELECT title, content, category, tags FROM notes WHERE id = ? AND user_id = ?"
       ).bind(noteId, userId).first();
       if (existing && (existing.title || existing.content)) {
         await versionService.createVersion(env, noteId, userId, {

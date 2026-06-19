@@ -241,24 +241,29 @@ export const updateNote = async (env, noteId, userId, title, content, category, 
   ).bind(title, content, category || "", tagsCipher || "", noteId, userId).run();
 
   try {
+    // 🚀 优化：只更新 KV 热笔记和列表缓存中的单条，不触发 rebuild
     await cache.setCachedHotNote(env, userId, noteId, {
       id: noteId, title_cipher: title || "", ciphertext: content || "", category_cipher: category || "", tags_cipher: tagsCipher || "",
       updated_at: new Date().toISOString(), last_access_at: new Date().toISOString()
     });
 
+    // 🚀 直接更新 KV 列表缓存中的摘要（避免 get+set 两次）
     const cachedList = await cache.getCachedNotesList(env, userId);
-    if (cachedList && cachedList.notes && cachedList.notes[noteId]) {
-      cachedList.notes[noteId].title_cipher = title || "";
-      cachedList.notes[noteId].category_cipher = category || "";
-      cachedList.notes[noteId].tags_cipher = tagsCipher || "";
-      cachedList.notes[noteId].updated_at = Date.now();
-      cachedList.notes[noteId].is_hot = true;
-      await cache.setCachedNotesList(env, userId, cachedList);
+    if (cachedList && cachedList.notes) {
+      if (cachedList.notes[noteId]) {
+        cachedList.notes[noteId].title_cipher = title || "";
+        cachedList.notes[noteId].category_cipher = category || "";
+        cachedList.notes[noteId].tags_cipher = tagsCipher || "";
+        cachedList.notes[noteId].updated_at = Date.now();
+        cachedList.notes[noteId].is_hot = true;
+      }
+      // 🚀 确保 noteId 在 hot_ids 中
       if (!cachedList.hot_ids.includes(noteId)) {
         cachedList.hot_ids.push(noteId);
-        cachedList.cold_ids = cachedList.cold_ids.filter(id => id !== noteId);
-        await cache.setCachedNotesList(env, userId, cachedList);
+        cachedList.cold_ids = (cachedList.cold_ids || []).filter(id => id !== noteId);
       }
+      cachedList.updated_at = Date.now();
+      await cache.setCachedNotesList(env, userId, cachedList);
     }
   } catch (_) {}
 

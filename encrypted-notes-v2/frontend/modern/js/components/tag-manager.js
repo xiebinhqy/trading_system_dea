@@ -80,6 +80,7 @@ export function initEditTagDialogEvents() {
         _toastManager.show(`已更新标签「${oldName}」为「${newName}」(更新${successCount}篇笔记)`, 'success');
         const dialog = Utils.getElement('edit-tag-dialog');
         if (dialog) dialog.style.display = 'none';
+        // 🚀 使用 loadAll 但不显示 loading（标签更新涉及笔记内容修改，需要完整刷新）
         await DataLoader.loadAll();
         _dashboardUpdater.refreshAll();
         _dashboardUpdater._populateTagsDialog();
