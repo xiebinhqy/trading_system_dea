@@ -118,8 +118,8 @@
       <div class="p-4 flex items-center space-x-3 bg-dark-light">
         <img src="https://picsum.photos/40/40?random=1" alt="User Avatar" class="w-10 h-10 rounded-full ring-2 ring-indigo-500/50">
         <div class="flex-1 min-w-0">
-          <p class="text-sm font-medium text-white truncate">管理员</p>
-          <p class="text-xs text-gray-400 truncate">admin@example.com</p>
+          <p class="text-sm font-medium text-white truncate" id="sidebar-username">用户</p>
+          <p class="text-xs text-gray-400 truncate" id="sidebar-email">未设置邮箱</p>
         </div>
         <button class="text-gray-400 hover:text-white transition-colors" id="logout-btn">
           <i class="fa-solid fa-right-from-bracket"></i>
@@ -731,7 +731,7 @@
                 <div class="flex items-center justify-between">
                   <div><h3 class="text-sm font-medium text-gray-300">深色模式</h3><p class="text-xs text-gray-500">切换暗色/亮色主题</p></div>
                   <label class="relative inline-flex items-center cursor-pointer">
-                    <input type="checkbox" checked class="sr-only peer">
+                    <input type="checkbox" id="appearance-toggle-checkbox" checked class="sr-only peer">
                     <div class="w-11 h-6 bg-dark-lighter peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
                   </label>
                 </div>
@@ -741,13 +741,77 @@
             <!-- 备份与恢复 -->
             <div class="bg-dark-light rounded-xl p-6 border border-dark-lighter settings-content hidden" data-settings-content="backup">
               <h2 class="text-lg font-semibold text-white mb-6">备份与恢复</h2>
-              <p class="text-gray-400 text-sm">备份与恢复功能正在开发中...</p>
+              <div class="space-y-6">
+                <div class="bg-dark rounded-lg p-4 border border-dark-lighter">
+                  <div class="flex items-start space-x-4">
+                    <div class="w-10 h-10 rounded-lg bg-indigo-500/10 flex items-center justify-center text-indigo-400 flex-shrink-0">
+                      <i class="fa-solid fa-download text-lg"></i>
+                    </div>
+                    <div class="flex-1">
+                      <h3 class="text-sm font-medium text-white">导出数据</h3>
+                      <p class="text-xs text-gray-400 mt-1">将所有笔记数据导出为 JSON 文件，可用于迁移或备份</p>
+                      <button id="settings-export-data" class="mt-3 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm rounded-lg transition-colors">
+                        <i class="fa-solid fa-file-export mr-1"></i>导出全部数据
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="bg-dark rounded-lg p-4 border border-dark-lighter">
+                  <div class="flex items-start space-x-4">
+                    <div class="w-10 h-10 rounded-lg bg-emerald-500/10 flex items-center justify-center text-emerald-400 flex-shrink-0">
+                      <i class="fa-solid fa-broom text-lg"></i>
+                    </div>
+                    <div class="flex-1">
+                      <h3 class="text-sm font-medium text-white">清理本地缓存</h3>
+                      <p class="text-xs text-gray-400 mt-1">清除浏览器中缓存的笔记数据，下次访问时将重新从服务器加载</p>
+                      <button id="settings-clear-cache" class="mt-3 px-4 py-2 bg-yellow-600 hover:bg-yellow-700 text-white text-sm rounded-lg transition-colors">
+                        <i class="fa-solid fa-trash-can mr-1"></i>清理缓存
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="bg-dark rounded-lg p-4 border border-dark-lighter">
+                  <div class="flex items-start space-x-4">
+                    <div class="w-10 h-10 rounded-lg bg-purple-500/10 flex items-center justify-center text-purple-400 flex-shrink-0">
+                      <i class="fa-solid fa-cloud-arrow-down text-lg"></i>
+                    </div>
+                    <div class="flex-1">
+                      <h3 class="text-sm font-medium text-white">数据存储位置</h3>
+                      <p class="text-xs text-gray-400 mt-1">所有笔记数据加密后存储在 Cloudflare D1 数据库，浏览器 IndexedDB 作为缓存</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <!-- 通知设置 -->
             <div class="bg-dark-light rounded-xl p-6 border border-dark-lighter settings-content hidden" data-settings-content="notification">
               <h2 class="text-lg font-semibold text-white mb-6">通知设置</h2>
-              <p class="text-gray-400 text-sm">通知设置功能正在开发中...</p>
+              <div class="space-y-6">
+                <div class="flex items-center justify-between">
+                  <div><h3 class="text-sm font-medium text-gray-300">操作事件通知</h3><p class="text-xs text-gray-500">笔记创建、编辑、删除时显示通知</p></div>
+                  <label class="relative inline-flex items-center cursor-pointer">
+                    <input type="checkbox" id="settings-notify-operations" checked class="sr-only peer">
+                    <div class="w-11 h-6 bg-dark-lighter peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                  </label>
+                </div>
+                <div class="flex items-center justify-between">
+                  <div><h3 class="text-sm font-medium text-gray-300">解密状态变更通知</h3><p class="text-xs text-gray-500">系统锁定/解密时显示通知</p></div>
+                  <label class="relative inline-flex items-center cursor-pointer">
+                    <input type="checkbox" id="settings-notify-decrypt" checked class="sr-only peer">
+                    <div class="w-11 h-6 bg-dark-lighter peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                  </label>
+                </div>
+                <div class="flex items-center justify-between">
+                  <div><h3 class="text-sm font-medium text-gray-300">系统事件通知</h3><p class="text-xs text-gray-500">系统更新、维护等通知</p></div>
+                  <label class="relative inline-flex items-center cursor-pointer">
+                    <input type="checkbox" id="settings-notify-system" checked class="sr-only peer">
+                    <div class="w-11 h-6 bg-dark-lighter peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                  </label>
+                </div>
+              </div>
             </div>
 
             <!-- 关于 -->
@@ -869,6 +933,9 @@
         </button>
       </div>
       <div class="flex items-center space-x-3">
+        <button id="version-history-btn" class="px-4 py-2 bg-dark-lighter hover:bg-dark text-gray-300 rounded-lg transition-colors flex items-center space-x-2">
+          <i class="fa-solid fa-clock-rotate-left"></i><span>历史版本</span>
+        </button>
         <button id="new-note-save-draft" class="px-4 py-2 bg-dark-lighter hover:bg-dark text-gray-300 rounded-lg transition-colors flex items-center space-x-2">
           <i class="fa-solid fa-floppy-disk"></i><span>保存为草稿</span>
         </button>

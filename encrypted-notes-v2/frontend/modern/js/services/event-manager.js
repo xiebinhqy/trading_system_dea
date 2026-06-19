@@ -48,6 +48,7 @@ export const EventManager = {
     this.initThemeToggle();
     this.initLoginForm();
     this.initTimeFilters();
+    this.initSettingsTabs();
     this.initSecuritySettings();
     this.initBasicSettings();
     this.initNewNoteUI();
@@ -66,6 +67,17 @@ export const EventManager = {
     const btn = Utils.getElement('decrypt-toggle-btn');
     if (!btn) return;
     const state = AppState;
+    const syncDecryptBadge = () => {
+      const badge = Utils.getElement('encrypt-status-badge');
+      if (!badge) return;
+      if (state.isDecrypted) {
+        badge.textContent = '开启';
+        badge.className = 'text-emerald-400';
+      } else {
+        badge.textContent = '关闭';
+        badge.className = 'text-amber-400';
+      }
+    };
     const updateIcon = () => {
       const icon = btn.querySelector('i');
       if (!icon) return;
@@ -78,6 +90,7 @@ export const EventManager = {
         btn.title = '未解密，点击输入解密密码';
         btn.className = 'p-2 rounded-lg text-amber-400 animate-pulse transition-colors relative';
       }
+      syncDecryptBadge();
     };
     // 初始状态
     updateIcon();
@@ -234,13 +247,41 @@ export const EventManager = {
   initThemeToggle() {
     const t = Utils.getElement('theme-toggle');
     if (!t) return;
+
+    // 从 localStorage 恢复主题
+    const savedTheme = localStorage.getItem('encrypted_notes_theme');
+    if (savedTheme === 'light') {
+      document.body.classList.remove('dark');
+      const icon = t.querySelector('i');
+      if (icon) { icon.classList.remove('fa-moon'); icon.classList.add('fa-sun'); }
+    }
+
     t.addEventListener('click', function() {
       const icon = this.querySelector('i');
       icon.classList.toggle('fa-sun');
       icon.classList.toggle('fa-moon');
-      document.body.classList.toggle('dark');
-      if (_logManager) _logManager.info('切换主题');
+      const isDark = document.body.classList.toggle('dark');
+      localStorage.setItem('encrypted_notes_theme', isDark ? 'dark' : 'light');
+      // 同步外观设置开关
+      const appearanceCheckbox = document.querySelector('#appearance-toggle-checkbox');
+      if (appearanceCheckbox) appearanceCheckbox.checked = isDark;
+      if (_logManager) _logManager.info(isDark ? '切换深色模式' : '切换亮色模式');
     });
+
+    // 外观设置开关同步到主题按钮
+    const appearanceCheckbox = document.querySelector('#appearance-toggle-checkbox');
+    if (appearanceCheckbox) {
+      appearanceCheckbox.addEventListener('change', function() {
+        const isDark = this.checked;
+        document.body.classList.toggle('dark', isDark);
+        localStorage.setItem('encrypted_notes_theme', isDark ? 'dark' : 'light');
+        const icon = t.querySelector('i');
+        if (icon) {
+          if (isDark) { icon.classList.remove('fa-sun'); icon.classList.add('fa-moon'); }
+          else { icon.classList.remove('fa-moon'); icon.classList.add('fa-sun'); }
+        }
+      });
+    }
   },
 
   initLoginForm() {
@@ -267,6 +308,32 @@ export const EventManager = {
         this.classList.add('bg-indigo-600', 'text-white');
         if (_chartManager) _chartManager.updateTrendFilter(Utils.getAttr(this, 'data-period') || 'month');
         if (_logManager) _logManager.info(`切换到${this.textContent}视图`);
+      });
+    });
+  },
+
+  /**
+   * 设置页面标签切换
+   * 点击左侧选项卡，切换右侧对应的设置面板
+   */
+  initSettingsTabs() {
+    Utils.queryAll('.settings-tab').forEach(tab => {
+      tab.addEventListener('click', function() {
+        // 更新选项卡高亮
+        Utils.queryAll('.settings-tab').forEach(t => {
+          t.classList.remove('bg-indigo-600', 'text-white');
+          t.classList.add('text-gray-300', 'hover:bg-dark-lighter');
+        });
+        this.classList.remove('text-gray-300', 'hover:bg-dark-lighter');
+        this.classList.add('bg-indigo-600', 'text-white');
+
+        // 切换对应的设置面板
+        const tabName = this.getAttribute('data-settings-tab');
+        Utils.queryAll('.settings-content').forEach(content => {
+          content.classList.add('hidden');
+        });
+        const target = document.querySelector(`.settings-content[data-settings-content="${tabName}"]`);
+        if (target) target.classList.remove('hidden');
       });
     });
   },
@@ -348,6 +415,25 @@ export const EventManager = {
       }
     }
 
+    /**
+     * 同步用户名/邮箱到侧边栏底部
+     */
+    const syncSidebarUser = () => {
+      const saved = localStorage.getItem('encrypted_notes_settings');
+      if (saved) {
+        try {
+          const settings = JSON.parse(saved);
+          const sidebarName = Utils.getElement('sidebar-username');
+          const sidebarEmail = Utils.getElement('sidebar-email');
+          if (sidebarName && settings.username) sidebarName.textContent = settings.username;
+          if (sidebarEmail && settings.email) sidebarEmail.textContent = settings.email;
+        } catch (e) {}
+      }
+    };
+
+    // 初始化时同步侧边栏
+    syncSidebarUser();
+
     // 保存按钮事件
     saveBtn.addEventListener('click', () => {
       const username = Utils.getElement('settings-username')?.value.trim() || '';
@@ -359,6 +445,9 @@ export const EventManager = {
 
       const settings = { username, email, defaultCategory, autoSaveInterval, autoBackup, trashAutoClean };
       localStorage.setItem('encrypted_notes_settings', JSON.stringify(settings));
+
+      // 同步到侧边栏
+      syncSidebarUser();
 
       if (_logManager) _logManager.info('基本设置已保存');
       if (_toastManager) _toastManager.show('保存配置已成功', 'success');
