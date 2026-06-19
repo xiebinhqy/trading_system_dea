@@ -50,6 +50,7 @@ export const EventManager = {
     this.initTimeFilters();
     this.initSettingsTabs();
     this.initSecuritySettings();
+    this.initBackupSettings();
     this.initBasicSettings();
     this.initNewNoteUI();
     this.initEscKey();
@@ -368,6 +369,203 @@ export const EventManager = {
    * 用户名、邮箱、默认分类、自动保存间隔、自动备份、回收站自动清理 → 存入 localStorage
    * 保存成功后弹窗提示
    */
+  initBackupSettings() {
+    const exportBtn = Utils.getElement('settings-export-data');
+    if (exportBtn) {
+      exportBtn.addEventListener('click', async () => {
+        try {
+          // 收集所有数据
+          const state = AppState;
+          const allNotes = state.allNotes || [];
+          const categories = state.allCategories || [];
+          
+          // 构建导出数据对象
+          const exportData = {
+            version: '2.0',
+            exportedAt: new Date().toISOString(),
+            userId: state.userId,
+            summary: {
+              totalNotes: allNotes.length,
+              totalCategories: categories.length
+            },
+            data: {
+              notes: allNotes.map(n => ({
+                id: n.id,
+                title: n.title,
+                content: n.content,
+                category: n.category,
+                tags: n.tags,
+                isEncrypted: n.isEncrypted || false,
+                createdAt: n.createdAt,
+                updatedAt: n.updatedAt
+              })),
+              categories: categories.map(c => ({
+                id: c.id,
+                name: c.name,
+                color: c.color || '#6366f1',
+                createdAt: c.createdAt
+              }))
+            }
+          };
+
+          // 创建并下载 JSON 文件
+          const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          const timestamp = new Date().toISOString().slice(0, 19).replace(/[:-]/g, '');
+          a.download = `encrypted-notes-backup-${timestamp}.json`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+
+          if (_toastManager) _toastManager.show(`数据导出成功，共 ${allNotes.length} 条笔记`, 'success');
+          if (_logManager) _logManager.info(`导出数据: ${allNotes.length} 条笔记, ${categories.length} 个分类`);
+        } catch (e) {
+          if (_toastManager) _toastManager.show('导出失败: ' + (e.message || '未知错误'), 'error');
+          if (_logManager) _logManager.error('导出数据失败: ' + e.message);
+        }
+      });
+    }
+
+    // 清理缓存按钮
+    const clearCacheBtn = Utils.getElement('settings-clear-cache');
+    if (clearCacheBtn) {
+      clearCacheBtn.addEventListener('click', async () => {
+        if (!confirm('确定要清理所有本地缓存数据吗？清理后需要重新从服务器加载数据。')) return;
+        try {
+          await clearAllCache();
+          // 也清理 localStorage 中的草稿和编辑器状态
+          localStorage.removeItem('encrypted_notes_drafts');
+          localStorage.removeItem('encrypted_notes_current_editor');
+          // 清除 sessionStorage 中的解密密钥（保留登录态）
+          sessionStorage.removeItem('decryptKey');
+          if (_toastManager) _toastManager.show('本地缓存已清理，正在重新加载数据...', 'success');
+          if (_logManager) _logManager.info('本地缓存已清理');
+          // 重新加载数据
+          if (_dataLoader) {
+            setTimeout(() => _dataLoader.loadAll(), 500);
+          }
+        } catch (e) {
+          if (_toastManager) _toastManager.show('清理缓存失败: ' + (e.message || '未知错误'), 'error');
+        }
+      });
+    }
+
+    // 页面的"清理缓存"按钮（系统页面中的快捷操作）
+    const quickClearBtns = document.querySelectorAll('[data-dialog="clear-cache"]');
+    quickClearBtns.forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('确定要清理所有本地缓存数据吗？')) return;
+        try {
+          await clearAllCache();
+          if (_toastManager) _toastManager.show('本地缓存已清理', 'success');
+        } catch (e) {}
+      });
+    });
+
+    // 导入数据按钮
+    const importBtn = Utils.getElement('settings-import-data');
+    const importFileInput = Utils.getElement('settings-import-file');
+    if (importBtn && importFileInput) {
+      importBtn.addEventListener('click', () => {
+        importFileInput.click();
+      });
+      importFileInput.addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const data = JSON.parse(text);
+          
+          // 验证导入数据格式
+          if (!data.version || !data.data) {
+            if (_toastManager) _toastManager.show('无效的备份文件格式', 'error');
+            return;
+          }
+
+          if (!confirm(`即将导入 ${data.summary?.totalNotes || 0} 条笔记和 ${data.summary?.totalCategories || 0} 个分类。\n此操作将覆盖部分本地数据，是否继续？`)) {
+            importFileInput.value = '';
+            return;
+          }
+
+          // 将导入的数据存储到 localStorage 供页面使用
+          const importedNotes = data.data.notes || [];
+          const importedCategories = data.data.categories || [];
+
+          // 如果当前有笔记和分类，进行合并
+          const state = AppState;
+          if (state.allNotes && state.allNotes.length > 0) {
+            // 合并笔记，以导入的为准
+            const existingIds = new Set(state.allNotes.map(n => n.id));
+            importedNotes.forEach(n => {
+              if (!existingIds.has(n.id)) {
+                state.allNotes.push(n);
+              } else {
+                // 替换已存在的
+                const idx = state.allNotes.findIndex(ex => ex.id === n.id);
+                if (idx >= 0) state.allNotes[idx] = n;
+              }
+            });
+          } else {
+            state.allNotes = importedNotes;
+          }
+
+          // 合并分类
+          if (state.allCategories && state.allCategories.length > 0) {
+            const existingCatIds = new Set(state.allCategories.map(c => c.id));
+            importedCategories.forEach(c => {
+              if (!existingCatIds.has(c.id)) {
+                state.allCategories.push(c);
+              }
+            });
+          } else {
+            state.allCategories = importedCategories;
+          }
+
+          if (_toastManager) _toastManager.show(`数据导入成功！共 ${importedNotes.length} 条笔记, ${importedCategories.length} 个分类`, 'success');
+          if (_logManager) _logManager.info(`导入数据: ${importedNotes.length} 条笔记, ${importedCategories.length} 个分类`);
+          
+          // 刷新UI
+          if (_dashboardUpdater) _dashboardUpdater.refreshAll();
+          if (_dataLoader) {
+            // 标记需要刷新
+            setTimeout(() => _dataLoader.loadAll().catch(() => {}), 300);
+          }
+
+          importFileInput.value = '';
+        } catch (e) {
+          if (_toastManager) _toastManager.show('导入失败: ' + (e.message || '文件解析错误'), 'error');
+          if (_logManager) _logManager.error('导入数据失败: ' + e.message);
+          importFileInput.value = '';
+        }
+      });
+    }
+
+    // 系统页面中的"导出所有数据"快捷按钮
+    const systemExportBtns = document.querySelectorAll('.bg-dark-light .space-y-3 button');
+    systemExportBtns.forEach(btn => {
+      if (btn.textContent.includes('导出所有数据')) {
+        btn.addEventListener('click', () => {
+          const exportRealBtn = Utils.getElement('settings-export-data');
+          if (exportRealBtn) exportRealBtn.click();
+        });
+      }
+    });
+
+    // 系统页面中的"清理缓存"快捷按钮
+    const systemClearBtns = document.querySelectorAll('.bg-dark-light .space-y-3 button');
+    systemClearBtns.forEach(btn => {
+      if (btn.textContent.includes('清理缓存')) {
+        btn.addEventListener('click', () => {
+          const clearRealBtn = Utils.getElement('settings-clear-cache');
+          if (clearRealBtn) clearRealBtn.click();
+        });
+      }
+    });
+  },
+
   initBasicSettings() {
     const saveBtn = Utils.getElement('settings-save-basic');
     if (!saveBtn) return;

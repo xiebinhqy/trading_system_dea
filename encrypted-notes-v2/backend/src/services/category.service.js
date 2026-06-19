@@ -37,14 +37,30 @@ export const getCategories = async (env, userId) => {
  * @param {string} color - 分类颜色
  * @returns {Promise<Object>} 创建结果
  */
-export const createCategory = async (env, userId, name, color) => {
+export const createCategory = async (env, userId, name, color, categoryId) => {
   const DB = getDB(env);
 
-  const result = await DB.prepare(
-    "INSERT INTO categories (user_id, name, color) VALUES (?, ?, ?)"
-  ).bind(userId, name, color || "").run();
+  // 使用前端提供的 UUID，如果没有则生成一个
+  const id = categoryId || crypto.randomUUID();
+  
+  // 先检查是否已存在相同 ID（防止前端重复提交）
+  const existing = await DB.prepare(
+    "SELECT id FROM categories WHERE id = ?"
+  ).bind(id).first();
+  
+  if (existing) {
+    // 已存在则更新
+    await DB.prepare(
+      "UPDATE categories SET name = ?, color = ? WHERE id = ?"
+    ).bind(name, color || "", id).run();
+    return { id: id, success: true };
+  }
+  
+  await DB.prepare(
+    "INSERT INTO categories (id, user_id, name, color) VALUES (?, ?, ?, ?)"
+  ).bind(id, userId, name, color || "").run();
 
-  return { id: result.meta?.last_row_id, success: true };
+  return { id: id, success: true };
 };
 
 /**

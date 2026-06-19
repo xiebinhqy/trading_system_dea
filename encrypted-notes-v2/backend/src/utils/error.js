@@ -19,6 +19,8 @@ export const ERRORS = {
   USER_NOT_FOUND: { message: "用户不存在", status: 401 },
   /** 恢复码无效或已被使用 */
   INVALID_RECOVERY_CODE: { message: "恢复码无效或已被使用", status: 400 },
+  /** 恢复码已被使用 */
+  RECOVERY_CODE_USED: { message: "恢复码已被使用（一次性凭证）", status: 410 },
   /** 未授权 */
   UNAUTHORIZED: { message: "未授权", status: 401 },
   /** 无效链接 */

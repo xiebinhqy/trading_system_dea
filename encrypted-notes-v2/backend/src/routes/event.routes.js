@@ -94,69 +94,84 @@ async function getEvents(request, env, userId) {
 }
 
 /**
- * 新增事件
+ * 新增事件（支持单条和批量）
  * 同时写入 KV（近 1 个月）和 D1（持久化）
+ * 
+ * 支持两种格式：
+ * - 单条：{ time, type, description, operator, status }
+ * - 批量：{ events: [{ time, type, ... }, ...] }
  */
 async function addEvent(request, env, userId) {
   try {
     const body = await request.json();
-    const { time, type, description, operator, status } = body;
-
-    if (!time || !type || !description) {
-      return jsonError("缺少必要字段: time, type, description", 400, env);
-    }
-
     const DB = env.DB;
     const KV = getRateLimitKV(env);
 
-    const eventRecord = {
-      time: time,
-      type: type,
-      description: description,
-      operator: operator || '管理员',
-      status: status || '成功'
-    };
-
-    // 1. 写入 D1 数据库（持久化，用于超过 1 个月的历史记录）
-    try {
-      await DB.prepare(
-        "INSERT INTO event_logs (user_id, time, type, description, operator, status) VALUES (?, ?, ?, ?, ?, ?)"
-      ).bind(userId, time, type, description, eventRecord.operator, eventRecord.status).run();
-    } catch (e) {
-      console.warn("写入 D1 事件日志失败:", e.message);
+    // 支持批量格式和单条格式
+    let eventList = [];
+    if (body.events && Array.isArray(body.events)) {
+      eventList = body.events;
+    } else if (body.time && body.type) {
+      eventList = [body];
+    } else {
+      return jsonError("缺少必要字段", 400, env);
     }
 
-    // 2. 写入 KV（近 1 个月的快速读取）
+    const kvKey = `${EVENTS_KEY_PREFIX}${userId}`;
+    const oneMonthAgo = new Date();
+    oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
+
+    // 批量写入 D1（使用批量语句）
+    const dbStatements = [];
+    for (const ev of eventList.slice(0, 50)) {
+      if (ev.time && ev.type && ev.description) {
+        dbStatements.push(
+          DB.prepare(
+            "INSERT INTO event_logs (user_id, time, type, description, operator, status) VALUES (?, ?, ?, ?, ?, ?)"
+          ).bind(userId, ev.time, ev.type, ev.description, ev.operator || '管理员', ev.status || '成功')
+        );
+      }
+    }
+    if (dbStatements.length > 0) {
+      try {
+        await DB.batch(dbStatements);
+      } catch (e) {
+        // 批量写入失败时逐条写入
+        for (const stmt of dbStatements) {
+          try { await stmt.run(); } catch (_) {}
+        }
+      }
+    }
+
+    // 批量更新 KV
     if (KV) {
       try {
-        const kvKey = `${EVENTS_KEY_PREFIX}${userId}`;
         const existingData = await KV.get(kvKey, "json");
         let events = Array.isArray(existingData) ? existingData : [];
 
-        // 添加新事件到列表头部
-        events.unshift(eventRecord);
-
-        // 只保留最近 1 个月的事件在 KV 中
-        const oneMonthAgo = new Date();
-        oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
-        events = events.filter(e => new Date(e.time) >= oneMonthAgo);
-
-        // 限制 KV 中事件数量（防止 KV 值过大）
-        if (events.length > 2000) {
-          events = events.slice(0, 2000);
+        for (const ev of eventList) {
+          events.unshift({
+            time: ev.time,
+            type: ev.type,
+            description: ev.description,
+            operator: ev.operator || '管理员',
+            status: ev.status || '成功'
+          });
         }
 
-        await KV.put(kvKey, JSON.stringify(events), {
-          expirationTtl: KV_EVENT_TTL
-        });
+        // 清理过期事件
+        events = events.filter(e => new Date(e.time) >= oneMonthAgo);
+        if (events.length > 2000) events = events.slice(0, 2000);
+
+        await KV.put(kvKey, JSON.stringify(events), { expirationTtl: KV_EVENT_TTL });
       } catch (e) {
         console.warn("写入 KV 事件日志失败:", e.message);
       }
     }
 
-    return jsonSuccess({ saved: true }, env);
+    return jsonSuccess({ saved: true, count: eventList.length }, env);
   } catch (err) {
     console.error("新增事件失败:", err);
-    return jsonSuccess({ saved: false }, env); // 降级返回，不影响前端
+    return jsonSuccess({ saved: false }, env);
   }
 }

@@ -30,6 +30,7 @@ local_protocol = "http"
 [vars]
 ENVIRONMENT = "development"
 ALLOW_PUBLIC_REGISTRATION = "true"
+# JWT_SECRET 已迁移到 Cloudflare Secrets（通过 wrangler secret put 设置）
 PBKDF2_ITERATIONS = "100000"
 ADMIN_EMAIL = "deattorxb@gmail.com"
 
@@ -63,7 +64,7 @@ id = "c4cf44f2a5d547f68df71ab772995635"
 
 [[kv_namespaces]]
 binding = "NOTES_CACHE"
-id = "c4cf44f2a5d547f68df71ab772995635"
+id = "d312d0824ebf40bf92c54e1f71e1281f"
 
 # ==============================================
 # 测试环境（staging）
@@ -75,7 +76,7 @@ name = "notes-api-staging"
 ENVIRONMENT = "staging"
 ADMIN_EMAIL = "deattorxb@gmail.com"
 ALLOW_PUBLIC_REGISTRATION = "true"
-JWT_SECRET = "df4bbaee49566ddb81ed8863564afef04b2fc9ab4c5e18adce1e02445c6bce55f7f05ef31e62c89ee55ad37f18f9e0f2eb4e71e8b2a02efc68614eb33a939c78"
+# JWT_SECRET 已迁移到 Cloudflare Secrets（通过 wrangler secret put 设置）
 PBKDF2_ITERATIONS = "100000"
 TURNSTILE_SECRET_KEY = "0x4AAAAAAADG-mG-YfUq8IAKOff7V3YmJAY"
 FRONTEND_DOMAIN = "https://notestest.dee.us.kg"
@@ -104,7 +105,7 @@ id = "c4cf44f2a5d547f68df71ab772995635"
 
 [[env.staging.kv_namespaces]]
 binding = "NOTES_CACHE"
-id = "c4cf44f2a5d547f68df71ab772995635"
+id = "d312d0824ebf40bf92c54e1f71e1281f"
 
 # ==============================================
 # 生产环境（production）
@@ -116,7 +117,7 @@ name = "encrypted-notes-production-backend"
 ENVIRONMENT = "production"
 ADMIN_EMAIL = "deattorxb@gmail.com"
 ALLOW_PUBLIC_REGISTRATION = "true"
-JWT_SECRET = "df4bbaee49566ddb81ed8863564afef04b2fc9ab4c5e18adce1e02445c6bce55f7f05ef31e62c89ee55ad37f18f9e0f2eb4e71e8b2a02efc68614eb33a939c78"
+# JWT_SECRET 已迁移到 Cloudflare Secrets（通过 wrangler secret put 设置）
 PBKDF2_ITERATIONS = "100000"
 TURNSTILE_SECRET_KEY = "0x4AAAAAAADG-mG-YfUq8IAKOff7V3YmJAY"
 FRONTEND_DOMAIN = "https://notes.dee.us.kg"

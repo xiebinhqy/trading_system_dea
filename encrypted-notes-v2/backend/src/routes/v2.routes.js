@@ -661,40 +661,43 @@ export const handleCompatRoute = async (request, env, url) => {
   const method = request.method;
 
   try {
-    switch (pathname) {
-      case "/user/login": return await compatLogin(request, env);
-      case "/user/register": return await compatRegister(request, env);
-      case "/user/reset-password": return await compatResetPassword(request, env);
-      case "/notes": if (method === "GET") return await compatGetNotes(request, env); break;
-      case "/notes/trash":
-        if (method === "GET") return await compatGetTrashNotes(request, env);
-        if (method === "DELETE") return await compatClearTrash(request, env);
-        break;
-      case "/note":
-        if (method === "POST") return await compatSaveNote(request, env);
-        if (method === "DELETE") return await compatDeleteNote(request, env);
-        break;
-      case "/note/restore": if (method === "POST") return await compatRestoreNote(request, env); break;
-      case "/note/permanent": if (method === "DELETE") return await compatPermanentDeleteNote(request, env); break;
-      case "/note/versions": if (method === "GET") return await compatGetVersions(request, env); break;
-      case "/note/versions/restore": if (method === "POST") return await compatRestoreVersion(request, env); break;
-      case "/categories": if (method === "GET") return await compatGetCategories(request, env); break;
-      case "/category":
-        if (method === "POST") return await compatSaveCategory(request, env);
-        if (method === "DELETE") return await compatDeleteCategory(request, env);
-        break;
-      case "/settings":
-        if (method === "GET") return await compatGetSettings(request, env);
-        if (method === "PUT") return await compatUpdateSettings(request, env);
-        break;
-      case "/share/create": if (method === "POST") return await compatCreateShare(request, env); break;
-      default:
-        if (pathname.startsWith("/share/") && method === "GET") {
-          const key = pathname.split("/share/")[1];
+  // 统一路径匹配（兼容 /api/ 前缀和 v1 无前缀两种格式）
+  const normalizedPath = pathname.replace(/^\/api/, '') || pathname;
+  
+  switch (normalizedPath) {
+    case "/user/login": return await compatLogin(request, env);
+    case "/user/register": return await compatRegister(request, env);
+    case "/user/reset-password": return await compatResetPassword(request, env);
+    case "/notes": if (method === "GET") return await compatGetNotes(request, env); break;
+    case "/notes/trash":
+      if (method === "GET") return await compatGetTrashNotes(request, env);
+      if (method === "DELETE") return await compatClearTrash(request, env);
+      break;
+    case "/note":
+      if (method === "POST") return await compatSaveNote(request, env);
+      if (method === "DELETE") return await compatDeleteNote(request, env);
+      break;
+    case "/note/restore": if (method === "POST") return await compatRestoreNote(request, env); break;
+    case "/note/permanent": if (method === "DELETE") return await compatPermanentDeleteNote(request, env); break;
+    case "/note/versions": if (method === "GET") return await compatGetVersions(request, env); break;
+    case "/note/versions/restore": if (method === "POST") return await compatRestoreVersion(request, env); break;
+    case "/categories": if (method === "GET") return await compatGetCategories(request, env); break;
+    case "/category":
+      if (method === "POST") return await compatSaveCategory(request, env);
+      if (method === "DELETE") return await compatDeleteCategory(request, env);
+      break;
+    case "/settings":
+      if (method === "GET") return await compatGetSettings(request, env);
+      if (method === "PUT") return await compatUpdateSettings(request, env);
+      break;
+    case "/share/create": if (method === "POST") return await compatCreateShare(request, env); break;
+    default:
+        if (normalizedPath.startsWith("/share/") && method === "GET") {
+          const key = normalizedPath.split("/share/")[1];
           return await compatGetShare(request, env, key);
         }
-        if (pathname.startsWith("/note/versions/") && method === "GET") {
-          const versionId = pathname.split("/note/versions/")[1];
+        if (normalizedPath.startsWith("/note/versions/") && method === "GET") {
+          const versionId = normalizedPath.split("/note/versions/")[1];
           if (versionId && versionId !== "restore") return await compatGetVersionDetail(request, env, versionId);
         }
         return null;

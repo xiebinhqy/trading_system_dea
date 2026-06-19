@@ -64,12 +64,15 @@ const handleGetCategories = async (env, userId) => {
  */
 const handleCreateCategory = async (env, userId, body) => {
   try {
-    const { name_cipher, color } = body;
-    // 使用 name 字段存储密文，与 v1 兼容路由一致
-    const result = await categoryService.createCategory(env, userId, name_cipher, color);
+    const { id, name_cipher, color } = body;
+    if (!name_cipher) {
+      return jsonError("分类名称不能为空", 400, env);
+    }
+    const result = await categoryService.createCategory(env, userId, name_cipher, color, id || crypto.randomUUID());
     return jsonSuccess(result, env, 201);
   } catch (error) {
-    return jsonError("创建分类失败", 500, env);
+    console.error("[Category Route] 创建分类失败:", error.message, error.stack);
+    return jsonError("创建分类失败: " + (error.message || "未知错误"), 500, env);
   }
 };
 

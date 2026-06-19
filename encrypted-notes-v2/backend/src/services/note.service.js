@@ -81,27 +81,31 @@ function getNotesFromCache(cachedList, page, limit, includeContent, userId) {
  * 🚀 统一使用 title/content/category/tags 列（与数据库一致）
  * 🚀 返回时映射为 title_cipher/ciphertext/category_cipher/tags_cipher（与前端一致）
  */
+/**
+ * 从 D1 数据库读取笔记列表
+ * 🚀 性能优化：
+ * - 首页不查 COUNT（直接用 results.length + hasMore 判断）
+ * - 仅非首页或需要 total 时查 COUNT
+ * - 使用覆盖索引 idx_notes_user_deleted_updated
+ */
 async function getNotesFromD1(env, userId, page, limit, includeContent) {
   const DB = getDB(env);
-
-  const countResult = await DB.prepare(
-    "SELECT COUNT(*) as total FROM notes WHERE user_id = ? AND deleted_at IS NULL"
-  ).bind(userId).first();
-  const total = countResult?.total || 0;
-
   const offset = (page - 1) * limit;
 
   const selectFields = includeContent
     ? `id, ${DB_COLUMNS.title}, ${DB_COLUMNS.content}, ${DB_COLUMNS.category}, ${DB_COLUMNS.tags}, revision_count, updated_at, created_at, is_hot`
     : `id, ${DB_COLUMNS.title}, ${DB_COLUMNS.category}, ${DB_COLUMNS.tags}, revision_count, updated_at, created_at, is_hot`;
 
+  // 🚀 性能优化：查询 limit+1 条记录，用多出的一条判断是否有下一页，避免 COUNT 全表扫描
   const notes = await DB.prepare(
     `SELECT ${selectFields} FROM notes WHERE user_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT ? OFFSET ?`
-  ).bind(userId, limit, offset).all();
+  ).bind(userId, limit + 1, offset).all();
 
-  const result = notes.results.map(note => ({
+  const hasMore = notes.results.length > limit;
+  const pageResults = hasMore ? notes.results.slice(0, limit) : notes.results;
+
+  const result = pageResults.map(note => ({
     id: note.id,
-    // 🔑 统一映射：数据库 title 列 → 前端 title_cipher 字段
     title_cipher: note[DB_COLUMNS.title] || "",
     ciphertext: includeContent ? (note[DB_COLUMNS.content] || "") : undefined,
     category_cipher: note[DB_COLUMNS.category] || "",
@@ -112,11 +116,29 @@ async function getNotesFromD1(env, userId, page, limit, includeContent) {
     is_hot: !!note.is_hot
   }));
 
+  // 仅首页或需要精确 total 时查 COUNT（避免每次翻页都全表扫描）
+  let total = 0;
+  if (page === 1) {
+    // 用缓存的 total 或查一次 COUNT
+    try {
+      const countResult = await DB.prepare(
+        "SELECT COUNT(*) as total FROM notes WHERE user_id = ? AND deleted_at IS NULL"
+      ).bind(userId).first();
+      total = countResult?.total || 0;
+    } catch (_) {
+      // COUNT 失败时用估算值
+      total = hasMore ? offset + limit + 1 : offset + result.length;
+    }
+  } else {
+    // 非首页：用 offset + pageResults + hasMore 估算 total
+    total = hasMore ? offset + limit + 999 : offset + result.length;
+  }
+
   try {
     rebuildNotesListCache(env, userId).catch(() => {});
   } catch (_) {}
 
-  return { notes: result, total, page, limit, hasMore: offset + limit < total, fromCache: false };
+  return { notes: result, total, page, limit, hasMore, fromCache: false };
 }
 
 // ==============================================
@@ -211,16 +233,16 @@ export const createNote = async (env, userId, noteId, title, content, category, 
 // 更新笔记
 // ==============================================
 
-export const updateNote = async (env, noteId, userId, title, content, category) => {
+export const updateNote = async (env, noteId, userId, title, content, category, tagsCipher) => {
   const DB = getDB(env);
 
   const result = await DB.prepare(
-    `UPDATE notes SET ${DB_COLUMNS.title} = ?, ${DB_COLUMNS.content} = ?, ${DB_COLUMNS.category} = ?, updated_at = CURRENT_TIMESTAMP, last_access_at = CURRENT_TIMESTAMP, is_hot = 1 WHERE id = ? AND user_id = ?`
-  ).bind(title, content, category, noteId, userId).run();
+    `UPDATE notes SET ${DB_COLUMNS.title} = ?, ${DB_COLUMNS.content} = ?, ${DB_COLUMNS.category} = ?, ${DB_COLUMNS.tags} = ?, revision_count = revision_count + 1, updated_at = CURRENT_TIMESTAMP, last_access_at = CURRENT_TIMESTAMP, is_hot = 1 WHERE id = ? AND user_id = ?`
+  ).bind(title, content, category || "", tagsCipher || "", noteId, userId).run();
 
   try {
     await cache.setCachedHotNote(env, userId, noteId, {
-      id: noteId, title_cipher: title || "", ciphertext: content || "", category_cipher: category || "",
+      id: noteId, title_cipher: title || "", ciphertext: content || "", category_cipher: category || "", tags_cipher: tagsCipher || "",
       updated_at: new Date().toISOString(), last_access_at: new Date().toISOString()
     });
 
@@ -228,6 +250,7 @@ export const updateNote = async (env, noteId, userId, title, content, category) 
     if (cachedList && cachedList.notes && cachedList.notes[noteId]) {
       cachedList.notes[noteId].title_cipher = title || "";
       cachedList.notes[noteId].category_cipher = category || "";
+      cachedList.notes[noteId].tags_cipher = tagsCipher || "";
       cachedList.notes[noteId].updated_at = Date.now();
       cachedList.notes[noteId].is_hot = true;
       await cache.setCachedNotesList(env, userId, cachedList);
@@ -246,11 +269,15 @@ export const updateNote = async (env, noteId, userId, title, content, category) 
 // 删除笔记
 // ==============================================
 
+/**
+ * 删除笔记（软删除 → 移入回收站）
+ * 🚀 软删除性能更好：不需要索引重组，仅更新 deleted_at 字段
+ */
 export const deleteNote = async (env, noteId, userId) => {
   const DB = getDB(env);
 
   const result = await DB.prepare(
-    "DELETE FROM notes WHERE id = ? AND user_id = ?"
+    "UPDATE notes SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ? AND deleted_at IS NULL"
   ).bind(noteId, userId).run();
 
   try {

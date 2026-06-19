@@ -209,6 +209,7 @@ function recreateTables() {
     "0001_add_note_versions.sql",
     "0002_add_user_settings.sql",
     "0003_add_hot_cold_fields.sql",
+    "0005_fix_schema_to_match_staging.sql",
   ];
   
   for (const file of migrationFiles) {

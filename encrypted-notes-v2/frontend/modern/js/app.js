@@ -142,10 +142,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       const { hashPassword } = await import("../../shared/crypto/index.js");
       const savedLockPwd = sessionStorage.getItem('lockPassword') || '';
       if (!savedLockPwd) {
-        // 未设置锁屏密码 → 直接用解密密码验证
-        if (inputKey === state.decryptKey) {
+        // 未设置锁屏密码 → 先用解密密码验证，失败则回退到登录密码（兼容旧账户）
+        if (state.decryptKey && inputKey === state.decryptKey) {
           state._isDecrypted = true;
           LogManager.info('系统解锁成功（解密密码）');
+          return true;
+        }
+        // 兼容旧账户：decryptKey 为空时，直接用登录密码验证
+        if (inputKey === savedMasterKey) {
+          state._isDecrypted = true;
+          state._decryptKey = inputKey;
+          sessionStorage.setItem('decryptKey', inputKey);
+          LogManager.info('系统解锁成功（登录密码兼容旧账户）');
           return true;
         }
         return false;

@@ -21,12 +21,13 @@ import { handleUserRoute } from "./routes/user.routes.js";
 import { handleNoteRoute } from "./routes/note.routes.js";
 import { handleCategoryRoute } from "./routes/category.routes.js";
 import { handleShareRoute } from "./routes/share.routes.js";
-import { handleCompatRoute } from "./routes/compat.routes.js";
+import { handleCompatRoute } from "./routes/v2.routes.js";
 import { handleCronRoute } from "./routes/cron.routes.js";
 import { handleEventRoute } from "./routes/event.routes.js";
-import { jsonError } from "./utils/response.js";
+import { jsonError, jsonSuccess } from "./utils/response.js";
 import { ERRORS } from "./utils/error.js";
 import { ensureMigrations } from "./config/database.js";
+import { checkRateLimit, getRateLimitHeaders, rateLimitResponse } from "./middleware/rateLimit.js";
 
 /**
  * 前端静态资源路由
@@ -107,8 +108,8 @@ export default {
           pathname.startsWith("/categories/") || pathname === "/categories" || pathname === "/category" || pathname.startsWith("/share/") || pathname === "/settings" || pathname === "/settings/") {
         // API 请求前确保数据库 schema 正确
         await ensureMigrations(env);
-        const compatResult = await handleCompatRoute(request, env, url);
-        if (compatResult) return compatResult;
+    const v2Result = await handleCompatRoute(request, env, url);
+        if (v2Result) return v2Result;
       }
 
       // ==============================================
@@ -117,6 +118,13 @@ export default {
       if (pathname.startsWith("/api/")) {
         // API 请求前确保数据库 schema 正确
         await ensureMigrations(env);
+
+        // ===== 全局 API 速率限制（120次/分钟） =====
+        const clientIP = request.headers.get("CF-Connecting-IP") || "unknown";
+        const globalRate = await checkRateLimit(env, clientIP, "global", 120, 60);
+        if (globalRate.blocked) {
+          return rateLimitResponse(globalRate.resetAt);
+        }
 
         // Cron Job 路由（使用 CRON_SECRET 认证，不需要 X-User-Id）
         if (pathname.startsWith("/api/cron/")) {
@@ -134,8 +142,24 @@ export default {
         }
 
         // 需要认证的路由
-        const { userId, authResponse } = authenticateRequest(request, pathname, env);
+        const { userId, authResponse } = await authenticateRequest(request, pathname, env);
         if (authResponse) return authResponse;
+
+        // ===== 笔记接口速率限制（60次/分钟） =====
+        if (pathname.startsWith("/api/notes") || pathname.startsWith("/api/categories")) {
+          const noteRate = await checkRateLimit(env, userId || clientIP, "notes", 60, 60);
+          if (noteRate.blocked) {
+            return rateLimitResponse(noteRate.resetAt);
+          }
+        }
+
+        // ===== 事件日志速率限制（100次/分钟） =====
+        if (pathname === "/api/events") {
+          const eventRate = await checkRateLimit(env, userId || clientIP, "events", 100, 60);
+          if (eventRate.blocked) {
+            return rateLimitResponse(eventRate.resetAt);
+          }
+        }
 
         // 笔记路由
         if (pathname.startsWith("/api/notes")) {
@@ -145,6 +169,28 @@ export default {
         // 分类路由
         if (pathname.startsWith("/api/categories")) {
           return await handleCategoryRoute(request, env, url, userId);
+        }
+
+        // 设置路由（/api/settings）
+        if (pathname === "/api/settings") {
+          if (request.method === "GET") {
+            const result = await env.DB.prepare("SELECT settings FROM user_settings WHERE user_id = ?").bind(userId).first();
+            if (result) {
+              return jsonSuccess(JSON.parse(result.settings), env);
+            }
+            return jsonSuccess({ lockTimeout: 10, lockWarningTime: 30 }, env);
+          } else if (request.method === "PUT") {
+            const body = await request.json();
+            const existing = await env.DB.prepare("SELECT settings FROM user_settings WHERE user_id = ?").bind(userId).first();
+            const currentSettings = existing ? JSON.parse(existing.settings) : {};
+            const newSettings = { ...currentSettings, ...body };
+            if (existing) {
+              await env.DB.prepare("UPDATE user_settings SET settings = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?").bind(JSON.stringify(newSettings), userId).run();
+            } else {
+              await env.DB.prepare("INSERT INTO user_settings (user_id, settings) VALUES (?, ?)").bind(userId, JSON.stringify(newSettings)).run();
+            }
+            return jsonSuccess(newSettings, env);
+          }
         }
 
         // 事件日志路由
@@ -157,17 +203,48 @@ export default {
           return await handleShareRoute(request, env, url, userId);
         }
 
+        // 版本历史路由（/api/note/versions*）
+        if (pathname.startsWith("/api/note/versions")) {
+          const v2Result = await handleCompatRoute(request, env, url);
+          if (v2Result) return v2Result;
+        }
+
         return jsonError(ERRORS.NOT_FOUND.message, ERRORS.NOT_FOUND.status, env);
       }
 
       // ==============================================
-      // 非 API 请求 → 提供前端静态资源
+      // 非 API 请求 → 提供前端静态资源（带安全头）
       // ==============================================
-      return serveFrontend(request, env);
+      const frontendResponse = await serveFrontend(request, env);
+      const response = new Response(frontendResponse.body, frontendResponse);
+      // 添加安全响应头
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+      response.headers.set('X-Frame-Options', 'DENY');
+      response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+      response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+      // CSP: 限制脚本和资源来源
+      // 已移除 tailwindcss.com CDN（已使用预编译 CSS）
+      if (pathname.endsWith('.html') || pathname === '/' || pathname.endsWith('.css')) {
+        response.headers.set('Content-Security-Policy', [
+          "default-src 'self'",
+          "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
+          "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com",
+          "connect-src 'self' https://apitest.dee.us.kg https://api.dee.us.kg",
+          "worker-src 'self'",
+          "img-src 'self' data: blob:",
+          "font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com",
+          "object-src 'none'",
+          "base-uri 'self'",
+          "form-action 'self'"
+        ].join('; '));
+      }
+      return response;
     } catch (error) {
-      // 记录详细错误信息
       console.error("API Error:", error.message, error.stack);
-      return jsonError("服务器内部错误: " + (error.message || "未知错误"), 500, env);
+      // 生产环境隐藏详细错误，防止信息泄露
+      const isStaging = env.ENVIRONMENT === 'staging';
+      const errorDetail = isStaging ? (error.message || "未知错误") : "服务器内部错误";
+      return jsonError(errorDetail, 500, env);
     }
   }
 };

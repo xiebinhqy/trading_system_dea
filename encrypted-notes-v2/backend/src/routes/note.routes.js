@@ -1,18 +1,19 @@
-// note.routes.js v3.0.0
+// note.routes.js v3.1.0
 /**
  * 笔记路由
  * 只处理请求分发，不包含业务逻辑
  * 适配三环境配置
  * 
- * v3.0.0 变更：
- * - GET /api/notes 支持分页参数 ?page=1&limit=50&include_content=false
- * - 兼容旧版请求（无参数时自动设置默认分页）
- * - v1 兼容路由通过 compat.routes.js 内部添加分页
+ * v3.1.0 变更：
+ * - 新增 /api/notes/trash、/restore、/permanent、/clear-trash 路由
+ * - 新增 /api/notes/:id/restore、/api/notes/:id/permanent 路由
  */
 
 import { jsonSuccess, jsonError } from "../utils/response.js";
 import { ERRORS } from "../utils/error.js";
 import * as noteService from "../services/note.service.js";
+import * as versionService from "../services/version.service.js";
+import { getDB } from "../config/database.js";
 
 /**
  * 处理笔记相关路由
@@ -23,27 +24,48 @@ import * as noteService from "../services/note.service.js";
  * @returns {Promise<Response>}
  */
 export const handleNoteRoute = async (request, env, url, userId) => {
+  const { method } = request;
+
+  // ===== /api/notes/trash 路由（优先匹配，避免被 /:id 吞掉） =====
+  if (url.pathname === "/api/notes/trash") {
+    if (method === "GET") return handleGetTrashNotes(env, userId);
+    if (method === "DELETE") return handleClearTrash(env, userId);
+  }
+
   switch (url.pathname) {
     case "/api/notes":
-      if (request.method === "GET") {
+      if (method === "GET") {
         return handleGetNotes(env, userId, url);
-      } else if (request.method === "POST") {
+      } else if (method === "POST") {
         const body = await request.json();
         return handleCreateNote(env, userId, body);
       }
       break;
     default:
       // /api/notes/:id
-      if (url.pathname.startsWith("/api/notes/") && request.method === "GET") {
-        const noteId = url.pathname.split("/api/notes/")[1];
-        return handleGetNote(env, noteId, userId);
-      } else if (url.pathname.startsWith("/api/notes/") && request.method === "PUT") {
-        const noteId = url.pathname.split("/api/notes/")[1];
-        const body = await request.json();
-        return handleUpdateNote(env, noteId, userId, body);
-      } else if (url.pathname.startsWith("/api/notes/") && request.method === "DELETE") {
-        const noteId = url.pathname.split("/api/notes/")[1];
-        return handleDeleteNote(env, noteId, userId);
+      if (url.pathname.startsWith("/api/notes/")) {
+        const segments = url.pathname.split("/api/notes/");
+        const noteId = segments[1];
+
+        // /api/notes/:id/restore
+        if (noteId && noteId.endsWith("/restore")) {
+          const realId = noteId.replace("/restore", "");
+          if (method === "POST") return handleRestoreNote(env, realId, userId);
+        }
+
+        // /api/notes/:id/permanent
+        if (noteId && noteId.endsWith("/permanent")) {
+          const realId = noteId.replace("/permanent", "");
+          if (method === "DELETE") return handlePermanentDeleteNote(env, realId, userId);
+        }
+
+        // /api/notes/:id (基础操作)
+        if (method === "GET") return handleGetNote(env, noteId, userId);
+        if (method === "PUT") {
+          const body = await request.json();
+          return handleUpdateNote(env, noteId, userId, body);
+        }
+        if (method === "DELETE") return handleDeleteNote(env, noteId, userId);
       }
       break;
   }
@@ -133,10 +155,33 @@ const handleCreateNote = async (env, userId, body) => {
 const handleUpdateNote = async (env, noteId, userId, body) => {
   try {
     const { title_cipher, ciphertext, category_cipher, tags_cipher } = body;
-    const result = await noteService.updateNote(env, noteId, userId, title_cipher, ciphertext, category_cipher);
+    
+    // 更新前自动创建版本记录（保存当前内容作为历史版本）
+    try {
+      const DB = getDB(env);
+      const existing = await DB.prepare(
+        "SELECT id, title, content, category, tags FROM notes WHERE id = ? AND user_id = ?"
+      ).bind(noteId, userId).first();
+      if (existing && (existing.title || existing.content)) {
+        await versionService.createVersion(env, noteId, userId, {
+          title: existing.title || "",
+          content: existing.content || "",
+          category: existing.category || "",
+          tags: existing.tags || ""
+        }, "自动保存");
+      }
+    } catch (versionError) {
+      console.error("创建版本记录失败:", versionError);
+    }
+
+    const result = await noteService.updateNote(env, noteId, userId, title_cipher, ciphertext, category_cipher, tags_cipher);
     if (!result.success) {
       return jsonError("笔记不存在", 404, env);
     }
+    
+    // 清理旧版本（保留最近50个版本）
+    try { await versionService.cleanupOldVersions(env, noteId, userId, 50); } catch (_) {}
+    
     return jsonSuccess(result, env);
   } catch (error) {
     return jsonError("更新笔记失败", 500, env);
@@ -156,5 +201,90 @@ const handleDeleteNote = async (env, noteId, userId) => {
     return jsonSuccess(result, env);
   } catch (error) {
     return jsonError("删除笔记失败", 500, env);
+  }
+};
+
+// ==============================================
+// 回收站 API（v3.1.0 新增）
+// ==============================================
+
+/**
+ * 获取回收站笔记列表
+ * GET /api/notes/trash
+ */
+const handleGetTrashNotes = async (env, userId) => {
+  try {
+    const DB = getDB(env);
+    const notes = await DB.prepare(
+      `SELECT id, title, content, category, tags, updated_at, created_at, deleted_at, revision_count
+       FROM notes WHERE user_id = ? AND deleted_at IS NOT NULL
+       ORDER BY deleted_at DESC`
+    ).bind(userId).all();
+
+    return jsonSuccess(notes.results.map(note => ({
+      id: note.id,
+      title_cipher: note.title || "",
+      ciphertext: note.content || "",
+      category_cipher: note.category || "",
+      tags_cipher: note.tags || "",
+      updated_at: new Date(note.updated_at).getTime(),
+      created_at: new Date(note.created_at).getTime(),
+      deleted_at: new Date(note.deleted_at).getTime(),
+      revision_count: note.revision_count || 1
+    })), env);
+  } catch (error) {
+    console.error("获取回收站失败:", error);
+    return jsonError("获取回收站失败", 500, env);
+  }
+};
+
+/**
+ * 恢复回收站笔记
+ * POST /api/notes/:id/restore
+ */
+const handleRestoreNote = async (env, noteId, userId) => {
+  try {
+    const DB = getDB(env);
+    await DB.prepare(
+      "UPDATE notes SET deleted_at = NULL WHERE id = ? AND user_id = ?"
+    ).bind(noteId, userId).run();
+
+    return jsonSuccess({ success: true }, env);
+  } catch (error) {
+    return jsonError("恢复失败", 500, env);
+  }
+};
+
+/**
+ * 永久删除回收站笔记
+ * DELETE /api/notes/:id/permanent
+ */
+const handlePermanentDeleteNote = async (env, noteId, userId) => {
+  try {
+    const DB = getDB(env);
+    await DB.prepare(
+      "DELETE FROM notes WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL"
+    ).bind(noteId, userId).run();
+
+    return jsonSuccess({ success: true }, env);
+  } catch (error) {
+    return jsonError("永久删除失败", 500, env);
+  }
+};
+
+/**
+ * 清空回收站
+ * DELETE /api/notes/trash
+ */
+const handleClearTrash = async (env, userId) => {
+  try {
+    const DB = getDB(env);
+    await DB.prepare(
+      "DELETE FROM notes WHERE user_id = ? AND deleted_at IS NOT NULL"
+    ).bind(userId).run();
+
+    return jsonSuccess({ success: true }, env);
+  } catch (error) {
+    return jsonError("清空回收站失败", 500, env);
   }
 };

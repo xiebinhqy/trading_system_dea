@@ -31,8 +31,58 @@ export const handleUserRoute = async (request, env, url) => {
       return handleLogin(env, body);
     case "/api/auth/recover":
       return handleRecover(env, body);
+    case "/api/auth/recovery-code/verify":
+      return handleVerifyRecoveryCode(env, body);
+    case "/api/auth/recovery-code/reset":
+      return handleResetPassword(env, body);
     default:
       return jsonError(ERRORS.NOT_FOUND.message, ERRORS.NOT_FOUND.status, env);
+  }
+};
+
+/**
+ * 验证恢复码（一次性）
+ * POST /api/auth/recovery-code/verify
+ * Body: { recoveryCodeHash }
+ */
+const handleVerifyRecoveryCode = async (env, body) => {
+  try {
+    const { recoveryCodeHash } = body;
+    if (!recoveryCodeHash) {
+      return jsonError("缺少必填参数: recoveryCodeHash", 400, env);
+    }
+    const result = await userService.verifyRecoveryCode(env, recoveryCodeHash);
+    // 验证成功后签发临时 token
+    const token = await signToken(env, { userId: result.userId });
+    return jsonSuccess({ userId: result.userId, token }, env);
+  } catch (error) {
+    console.error("Verify recovery code error:", error);
+    if (error.type) {
+      return jsonError(error.type.message, error.type.status, env);
+    }
+    return jsonError("验证恢复码失败: " + (error.message || JSON.stringify(error)), 500, env);
+  }
+};
+
+/**
+ * 重置密码（使用恢复码）
+ * POST /api/auth/recovery-code/reset
+ * Body: { userId, newPublicKey, newRecoveryCodeHash }
+ */
+const handleResetPassword = async (env, body) => {
+  try {
+    const { userId, newPublicKey, newRecoveryCodeHash } = body;
+    if (!userId || !newPublicKey || !newRecoveryCodeHash) {
+      return jsonError("缺少必填参数: userId, newPublicKey, newRecoveryCodeHash", 400, env);
+    }
+    const result = await userService.resetPassword(env, userId, newPublicKey, newRecoveryCodeHash);
+    return jsonSuccess(result, env);
+  } catch (error) {
+    console.error("Reset password error:", error);
+    if (error.type) {
+      return jsonError(error.type.message, error.type.status, env);
+    }
+    return jsonError("重置密码失败: " + (error.message || JSON.stringify(error)), 500, env);
   }
 };
 

@@ -20,9 +20,12 @@ venv/
 # VS Code local history
 .history/
 
-# OS
+# macOS
 .DS_Store
 Thumbs.db
+
+# External projects (parent directory)
+../*
 
 # Environment
 .env
