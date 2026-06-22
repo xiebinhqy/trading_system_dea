@@ -149,6 +149,8 @@ export const DataLoader = {
 
       _eventLogger.log('read', `加载完成: ${state.allNotes.length} 篇笔记, ${state.allCategories.length} 个分类`, '管理员', '成功');
       _loadingOverlay.show('正在加载事件日志', '正在同步历史事件记录...');
+      // 从后端加载历史事件日志（否则刷新後事件列表为空）
+      try { await _eventLogger.loadHistory(); } catch (e) { console.warn('加载事件日志失败:', e); }
       _loadingOverlay.hide();
     } catch (e) { 
       console.error('数据加载失败:', e); 

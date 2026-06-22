@@ -174,6 +174,13 @@ export const EventLogger = {
     ));
   },
 
+  /**
+   * 从后端加载历史事件（在页面初始化时调用）
+   */
+  async loadHistory() {
+    await EventPersistence.loadHistory();
+  },
+
   // 重写 LogManager 以同时写入事件日志（避免递归）
   initLogManagerOverride() {
     const originalInfo = LogManager.info;
