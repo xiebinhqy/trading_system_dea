@@ -9,16 +9,11 @@
  */
 
 // 默认 API 服务器地址
-// 自动检测环境：
-// - localhost/127.0.0.1 → 本地 API (http://localhost:8787)
-// - test 子域名 → 测试环境 API (https://apitest.dee.us.kg)
-// - 其他 → 生产环境 API (https://api.dee.us.kg)
+// 前端和后端从同一个域名提供（Cloudflare Worker 或 Docker Express 都如此），
+// 所以直接使用当前域名即可。
+// 本地开发时：wrangler dev 或 Docker 都在同一端口提供服务。
 const getApiBase = () => {
-  const host = window.location.hostname;
-  if (host === "localhost" || host === "127.0.0.1") {
-    return `http://${host}:8787`;
-  }
-  // 后端 Worker 同时服务前端和 API，使用当前域名即可
+  // 使用当前页面的 origin（协议+域名+端口），API 和前端同源
   return window.location.origin;
 };
 export const API_BASE = getApiBase();

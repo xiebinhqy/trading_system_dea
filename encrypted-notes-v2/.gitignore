@@ -64,3 +64,15 @@ check_staging3.ps1
 
 # Exported staging data (contains sensitive data)
 backend/staging-data/
+
+# Docker / local SQLite data
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+d1_exports/
+
+# GitHub Actions
+.github/workflows/*.yml
+!.github/workflows/docker-build.yml
