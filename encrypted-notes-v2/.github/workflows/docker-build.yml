@@ -6,53 +6,46 @@
 #    2. 推送到 GitHub Container Registry (ghcr.io)
 #    3. 自动给镜像打上版本标签
 #
+#  注意：本仓库是 monorepo 结构，项目代码在 encrypted-notes-v2/ 子目录中，
+#        Dockerfile 也在该子目录下，所以 context 需指向 encrypted-notes-v2/
+#
 #  使用方式：
 #    拉取最新镜像：
-#      docker pull ghcr.io/你的GitHub用户名/encrypted-notes-v2:latest
+#      docker pull ghcr.io/你的GitHub用户名/encrypted-platform-cf-v2:latest
 #
 #    运行容器：
 #      docker run -d -p 3000:3000 \
 #        -e JWT_SECRET=你的密钥 \
 #        -v notes-data:/app/backend/data \
-#        ghcr.io/你的GitHub用户名/encrypted-notes-v2:latest
-#
-#    或用 docker compose：
-#      复制 docker-compose.yml 和 .env.example
-#      修改 .env 中的镜像名为 ghcr.io/你的用户名/encrypted-notes-v2
-#      运行 docker compose up -d
+#        ghcr.io/你的GitHub用户名/encrypted-platform-cf-v2:latest
 # ============================================
 
 name: Build and Push Docker Image
 
 # 触发条件
 on:
-  # push 到 main 分支时触发
   push:
     branches: [ main ]
-    # 排除文档更新（减少不必要的构建）
     paths-ignore:
       - 'docs/**'
       - 'README.md'
       - '.gitignore'
       - '*.md'
-  # 创建 tag 时触发（格式 v* 例如 v1.0.0）
   release:
     types: [ published ]
 
 env:
-  # GitHub Container Registry
   REGISTRY: ghcr.io
-  # 镜像名称（自动使用 GitHub 用户名/仓库名）
   IMAGE_NAME: ${{ github.repository }}
+  # 项目在 monorepo 的子目录中
+  PROJECT_DIR: encrypted-notes-v2
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
-    # 设置权限以推送到 GHCR
     permissions:
       contents: read
       packages: write
-      # 用于生成镜像标签的 ID token
       id-token: write
 
     steps:
@@ -62,15 +55,21 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Step 2: 安装 QEMU（用于多架构构建）
+      # Step 2: 确认项目目录存在
+      - name: Verify project directory
+        run: |
+          ls -la ${{ env.PROJECT_DIR }}/
+          ls -la ${{ env.PROJECT_DIR }}/Dockerfile
+
+      # Step 3: 安装 QEMU（多架构构建支持）
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
-      # Step 3: 安装 Docker Buildx（用于高级构建功能）
+      # Step 4: 安装 Docker Buildx
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # Step 4: 登录到 GitHub Container Registry
+      # Step 5: 登录 GitHub Container Registry
       - name: Log in to the Container registry
         uses: docker/login-action@v3
         with:
@@ -78,41 +77,32 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Step 5: 生成镜像标签
-      # 格式：v1.0.0 → ghcr.io/用户/仓库:v1.0.0
-      #       main 分支 → ghcr.io/用户/仓库:latest
+      # Step 6: 生成镜像标签
       - name: Extract metadata (tags, labels) for Docker
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            # 语义化版本标签（例如 v1.0.0 → :1.0.0, :1.0, :1）
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            # main 分支 → latest
             type=raw,value=latest,enable={{is_default_branch}}
-            # 每次构建的短 SHA（方便回滚）
             type=sha,format=short
 
-      # Step 6: 构建并推送 Docker 镜像
+      # Step 7: 构建并推送 Docker 镜像
+      # 注意：context 指向 encrypted-notes-v2/，因为 Dockerfile 在该子目录中
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
-          context: .
-          # 构建参数（传递给 Dockerfile）
+          context: ${{ env.PROJECT_DIR }}
+          file: ${{ env.PROJECT_DIR }}/Dockerfile
           build-args: |
             BUILD_VERSION=${{ github.sha }}
             BUILD_DATE=${{ github.event.repository.updated_at }}
-          # 推送到 registry
           push: true
-          # 多架构支持（同一镜像同时支持 amd64 和 arm64）
           platforms: linux/amd64,linux/arm64
-          # 镜像标签
           tags: ${{ steps.meta.outputs.tags }}
-          # 镜像标签（用于描述）
           labels: ${{ steps.meta.outputs.labels }}
-          # 缓存加速（利用 GitHub Action 缓存减少构建时间）
           cache-from: type=gha
           cache-to: type=gha,mode=max
