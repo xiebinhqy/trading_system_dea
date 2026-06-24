@@ -8,10 +8,10 @@
 
 | # | 任务 | 优先级 | 文件 | 预计工时 | 状态 |
 |---|------|--------|------|----------|------|
-| 1 | 修复密码重置无验证 (C-001) | P0 | `api/handler_user.go` | 2h | ⏳ |
-| 2 | 修复 CORS 全开放 (C-002) | P0 | `api/server.go` | 1h | ⏳ |
-| 3 | 修复 JWT Secret 空值退出 (C-003) | P1 | `config/config.go` | 0.5h | ⏳ |
-| 4 | API Key 日志脱敏 (H-001) | P1 | `mcp/client.go` | 1h | ⏳ |
+| 1 | 修复密码重置需旧密码验证 (C-001) | P0 | `api/handler_user.go` | 2h | ✅ 2026-06-24 |
+| 2 | 修复 CORS 域名白名单限制 (C-002) | P0 | `api/server.go` | 1h | ✅ 2026-06-24 |
+| 3 | 修复 JWT Secret 空值强制退出 (C-003) | P1 | `config/config.go` | 0.5h | ✅ 2026-06-24 |
+| 4 | API Key 日志脱敏 (H-001) | P1 | `mcp/client.go` | 1h | ✅ 2026-06-24 |
 | 5 | 传输加密默认开启 (H-002) | P1 | `config/config.go`, `.env.example` | 2h | ⏳ |
 | 6 | 公开 API 控制开关 (H-004) | P1 | `api/server.go`, `config/config.go` | 3h | ⏳ |
 
