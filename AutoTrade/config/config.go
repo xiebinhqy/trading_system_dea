@@ -34,6 +34,10 @@ type Config struct {
 	// Requires HTTPS or localhost. Set to false for HTTP access via IP.
 	TransportEncryption bool
 
+	// Public competition visibility
+	// Set PUBLIC_COMPETITION=false to disable public access to trader leaderboard/competition data
+	PublicCompetition bool
+
 	// Experience improvement (anonymous usage statistics)
 	// Helps us understand product usage and improve the experience
 	// Set EXPERIENCE_IMPROVEMENT=false to disable
@@ -75,10 +79,21 @@ func Init() {
 		}
 	}
 
-	// Transport encryption: default false for easier deployment
-	// Set TRANSPORT_ENCRYPTION=true to enable (requires HTTPS or localhost)
+	// Transport encryption: default true for secure transmission
+	// When enabled, browser uses Web Crypto API to encrypt API keys before sending.
+	// Requires HTTPS or localhost. Set TRANSPORT_ENCRYPTION=false to disable (HTTP access via IP).
 	if v := os.Getenv("TRANSPORT_ENCRYPTION"); v != "" {
 		cfg.TransportEncryption = strings.ToLower(v) == "true"
+	} else {
+		cfg.TransportEncryption = true // Default to enabled for security
+	}
+
+	// Public competition visibility: default true for community features
+	// Set PUBLIC_COMPETITION=false to disable public access to trader data
+	if v := os.Getenv("PUBLIC_COMPETITION"); v != "" {
+		cfg.PublicCompetition = strings.ToLower(v) == "true"
+	} else {
+		cfg.PublicCompetition = true // Default: enabled for community features
 	}
 
 	// Experience improvement: anonymous usage statistics
