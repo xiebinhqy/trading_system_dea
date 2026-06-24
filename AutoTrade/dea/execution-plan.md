@@ -12,8 +12,8 @@
 | 2 | 修复 CORS 域名白名单限制 (C-002) | P0 | `api/server.go` | 1h | ✅ 2026-06-24 |
 | 3 | 修复 JWT Secret 空值强制退出 (C-003) | P1 | `config/config.go` | 0.5h | ✅ 2026-06-24 |
 | 4 | API Key 日志脱敏 (H-001) | P1 | `mcp/client.go` | 1h | ✅ 2026-06-24 |
-| 5 | 传输加密默认开启 (H-002) | P1 | `config/config.go`, `.env.example` | 2h | ⏳ |
-| 6 | 公开 API 控制开关 (H-004) | P1 | `api/server.go`, `config/config.go` | 3h | ⏳ |
+| 5 | 传输加密默认开启 (H-002) | P1 | `config/config.go`, `.env.example` | 2h | ✅ 2026-06-24 |
+| 6 | 公开 API 控制开关 (H-004) | P1 | `api/handler_competition.go`, `config/config.go` | 3h | ✅ 2026-06-24 |
 
 ## 第二阶段：中危修复 (P2)
 
