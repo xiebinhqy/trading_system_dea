@@ -54,7 +54,7 @@ type Config struct {
 func Init() {
 	cfg := &Config{
 		APIServerPort:         8080,
-		ExperienceImprovement: true, // Default: enabled to help improve the product
+		ExperienceImprovement: false, // Default: disabled for privacy protection
 		// Database defaults
 		DBType:    "sqlite",
 		DBPath:    "data/data.db",
@@ -96,10 +96,12 @@ func Init() {
 		cfg.PublicCompetition = true // Default: enabled for community features
 	}
 
-	// Experience improvement: anonymous usage statistics
-	// Default enabled, set EXPERIENCE_IMPROVEMENT=false to disable
+	// Experience improvement: usage statistics (default: disabled)
+	// Set EXPERIENCE_IMPROVEMENT=true to enable and help improve the product
 	if v := os.Getenv("EXPERIENCE_IMPROVEMENT"); v != "" {
-		cfg.ExperienceImprovement = strings.ToLower(v) != "false"
+		cfg.ExperienceImprovement = strings.ToLower(v) == "true"
+	} else {
+		cfg.ExperienceImprovement = false // Default: disabled for privacy
 	}
 
 	// Market data provider API keys
