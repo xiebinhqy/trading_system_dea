@@ -19,8 +19,8 @@
 
 | # | 任务 | 优先级 | 文件 | 预计工时 | 状态 |
 |---|------|--------|------|----------|------|
-| 7 | Token 黑名单持久化 (M-001) | P2 | `auth/auth.go`, `store/*` | 4h | ⏳ |
-| 8 | 匿名统计 opt-in (M-002) | P2 | `telemetry/experience.go`, `config/config.go` | 4h | ⏳ |
+| 7 | Token 黑名单持久化 (M-001) | P2 | `auth/auth.go`, `store/token_blacklist.go` | 4h | ✅ 2026-06-24 |
+| 8 | 匿名统计默认关闭 (M-002) | P2 | `config/config.go`, `.env.example` | 4h | ✅ 2026-06-24 |
 
 ## 第三阶段：低危修复 (P3)
 
