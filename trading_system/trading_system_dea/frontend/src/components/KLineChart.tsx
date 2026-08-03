@@ -163,9 +163,12 @@ const KLineChart: React.FC<KLineChartProps> = ({
             borderColor: '#3a4a5a',
             timeVisible: true,
             secondsVisible: false,
+            rightOffset: 5,
+            barSpacing: 10,
           },
           rightPriceScale: {
             borderColor: '#3a4a5a',
+            scaleMargins: { top: 0.1, bottom: 0.3 },
           },
           width: chartContainerRef.current.clientWidth || 600,
           height: height,
@@ -178,6 +181,10 @@ const KLineChart: React.FC<KLineChartProps> = ({
           borderUpColor: '#26a69a',
           wickDownColor: '#ef5350',
           wickUpColor: '#26a69a',
+        });
+        // 主图蜡烛占顶部75%，底部25%留给成交量
+        candlestickSeries.priceScale().applyOptions({
+          scaleMargins: { top: 0.05, bottom: 0.3 },
         });
 
         const volumeSeries = chart.addSeries(HistogramSeries, {
@@ -310,15 +317,19 @@ const KLineChart: React.FC<KLineChartProps> = ({
       if (Array.isArray(rawData) && rawData.length > 0) {
         klineData = rawData.map((item: any) => {
           if (Array.isArray(item)) {
+            const rawTs = Number(item[0]);
+            const tsSec = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
             return {
-              time: Math.floor(item[0] / 1000),
+              time: tsSec,
               open: Number(item[1]), high: Number(item[2]),
               low: Number(item[3]), close: Number(item[4]),
               volume: Number(item[5]),
             };
           }
+          const rawTs = Number(item.timestamp || item.time || 0);
+          const tsSec = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
           return {
-            time: Math.floor((item.timestamp || item.time) / 1000),
+            time: tsSec,
             open: Number(item.open), high: Number(item.high),
             low: Number(item.low), close: Number(item.close),
             volume: Number(item.volume),
@@ -479,9 +490,12 @@ const KLineChart: React.FC<KLineChartProps> = ({
       const incomingSymbol = detail.symbol || detail.bar;
       if (incomingSymbol !== activeSymbol) return;
 
-      // 构造新的 K 线数据
+      // 归一化时间戳：ms→seconds
+      const rawTs = detail.t || detail.time || Date.now() / 1000;
+      const tsSec = Number(rawTs) > 1e12 ? Math.floor(Number(rawTs) / 1000) : Math.floor(Number(rawTs));
+
       const newBar = {
-        time: Math.floor(detail.t ? detail.t / 1000 : detail.time || Date.now() / 1000),
+        time: tsSec,
         open: parseFloat(detail.open),
         high: parseFloat(detail.high),
         low: parseFloat(detail.low),
@@ -489,7 +503,12 @@ const KLineChart: React.FC<KLineChartProps> = ({
         volume: parseFloat(detail.volume),
       };
 
+      // 过滤无效数据和极端离群值（high > close*2 视为异常）
       if (!newBar.time || !newBar.open || !newBar.high || !newBar.low || !newBar.close) return;
+      if (newBar.high > newBar.close * 2 || newBar.low < newBar.close * 0.5) {
+        console.warn('[KLine] 忽略异常K线:', newBar);
+        return;
+      }
 
       try {
         setData(prev => {

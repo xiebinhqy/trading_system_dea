@@ -1,881 +1,1512 @@
-"""
-核心引擎服务 - 独立进程运行，通过HTTP API与Web管理后台通信
-实现Web管理后台与核心引擎的进程隔离，避免后台任务阻塞Web请求
+# 技术支持微信: deat_zhou
+# 技术支持微信: deat_zhou
+# 技术支持微信: deat_zhou
+# 技术支持微信: deat_zhou
 
-启动方式: python core_engine_service.py [--port 5001] [--host 0.0.0.0]
 """
+核心引擎服务 - 交易系统的主控服务
+"""
+import argparse
+import json
+import logging
 import os
 import sys
-import json
-import time
 import threading
-import logging
-from flask import Flask, jsonify, request
-from dotenv import load_dotenv
+import time
+import hashlib
+import hmac
+import urllib.parse
+import requests
+from datetime import datetime, timedelta, timezone
+from functools import wraps
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from typing import Any, Optional
 
-# 加载环境变量
-load_dotenv()
+# 配置日志格式（使用纯ASCII，避免GBK编码问题）
+class GbkSafeFormatter(logging.Formatter):
+    """兼容GBK编码的日志格式化器，过滤掉emoji等无法编码的字符"""
+    def format(self, record):
+        msg = super().format(record)
+        try:
+            # 尝试用GBK编码，如果失败则替换不可编码字符
+            msg.encode('gbk')
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            # 替换所有非ASCII字符
+            msg = msg.encode('gbk', errors='replace').decode('gbk')
+        return msg
 
-# 配置日志
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s [%(name)s] %(levelname)s: %(message)s',
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler('data/core_engine.log', encoding='utf-8')
-    ]
-)
+# 配置根日志
 logger = logging.getLogger('CoreEngine')
+logger.setLevel(logging.DEBUG)
 
-# 确保data目录存在
-os.makedirs('data', exist_ok=True)
+# 控制台处理器
+console_handler = logging.StreamHandler()
+console_handler.setLevel(logging.DEBUG)
+console_handler.setFormatter(GbkSafeFormatter(
+    '%(asctime)s [%(name)s] %(levelname)s: %(message)s'
+))
+logger.addHandler(console_handler)
 
-app = Flask(__name__)
+# 配置文件处理器
+log_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'core_engine.log')
+os.makedirs(os.path.dirname(log_file), exist_ok=True)
+file_handler = logging.FileHandler(log_file, encoding='utf-8')
+file_handler.setLevel(logging.DEBUG)
+file_handler.setFormatter(logging.Formatter(
+    '%(asctime)s [%(name)s] %(levelname)s: %(message)s'
+))
+logger.addHandler(file_handler)
 
-# ==================== 全局组件实例 ====================
+# 全局状态
+engine_state = {
+    'initialized': False,
+    'exchange_connected': False,
+    'strategy_running': False,
+    'auto_trading': False,
+    'status': 'initializing'
+}
+
+# 全局组件引用
 _exchange = None
 _risk_manager = None
 _order_executor = None
 _strategy_manager = None
-_initialized = False
-_initialization_lock = threading.Lock()
+_ai_decision_logger = None
+_notifier = None
+_computation_cache = None
+_cleanup = None
+_session_manager = None  # 会话管理器（多交易所支持）
+
+# ---- 仪表盘缓存 ----
+_dashboard_cache = {
+    'data': None,
+    'timestamp': 0,
+    'lock': threading.Lock()
+}
+_DASHBOARD_CACHE_TTL = 2  # 秒
 
 
 def initialize_components():
     """初始化所有核心组件"""
-    global _exchange, _risk_manager, _order_executor, _strategy_manager, _initialized
+    global _exchange, _risk_manager, _order_executor, _strategy_manager
+    global _ai_decision_logger, _notifier, _computation_cache, _cleanup
+    global _session_manager
 
-    with _initialization_lock:
-        if _initialized:
-            logger.info("[CoreEngine] 组件已初始化，跳过")
-            return True
+    try:
+        logger.info("[CoreEngine] 正在初始化核心组件...")
 
+        # 导入配置
         try:
-            logger.info("[CoreEngine] 正在初始化核心组件...")
-
-            # 导入核心模块
-            from trading_core.exchange_client import get_exchange_client
-            from trading_core.risk_manager import get_risk_manager
-            from trading_core.order_executor import get_order_executor
-            from trading_core.strategy_engine_adapter import (get_strategy_manager,
-                                                              StrategyConfig)
-            from strategy.strategy_engine import StrategyManager
-
-            # 初始化交易所
-            logger.info("[CoreEngine] 初始化交易所客户端...")
-            _exchange = get_exchange_client()
-            if _exchange is None:
-                logger.error("[CoreEngine] 交易所客户端初始化失败")
-                return False
-
-            # 初始化风控
-            logger.info("[CoreEngine] 初始化风险控制器...")
-            _risk_manager = get_risk_manager()
-            if _risk_manager is None:
-                logger.error("[CoreEngine] 风控初始化失败")
-                return False
-
-            # 初始化订单执行器
-            logger.info("[CoreEngine] 初始化订单执行器...")
-            _order_executor = get_order_executor()
-            if _order_executor is None:
-                logger.error("[CoreEngine] 订单执行器初始化失败")
-                return False
-
-            # 初始化策略管理器
-            logger.info("[CoreEngine] 初始化策略管理器...")
-            _strategy_manager = get_strategy_manager(_exchange, _risk_manager, _order_executor)
-            if _strategy_manager is None:
-                logger.error("[CoreEngine] 策略管理器初始化失败")
-                return False
-
-            # 注册默认策略
-            if 'MA99_MTF' not in _strategy_manager.strategies:
-                config = StrategyConfig(
-                    name='MA99_MTF',
-                    strategy_type='ma99_mtf',
-                    symbols=['BTC/USDT', 'ETH/USDT', 'SOL/USDT', 'BNB/USDT', 'XRP/USDT',
-                             'ADA/USDT', 'AVAX/USDT', 'LINK/USDT', 'DOGE/USDT', 'DOT/USDT'],
-                    timeframes=['15m', '1h', '4h'],
-                    enabled=True,
-                    params={},
-                    max_positions=1,
-                    position_size_usdt=float(os.getenv('MAX_POSITION_USDT', 50))
-                )
-                _strategy_manager.register_strategy(config)
-                logger.info("[CoreEngine] 默认策略 MA99_MTF 已注册")
-
-            _initialized = True
-            logger.info("[CoreEngine] ✅ 所有核心组件初始化完成")
-            return True
-
+            import config
+            logger.info("[CoreEngine] 配置加载成功")
         except Exception as e:
-            logger.error(f"[CoreEngine] ❌ 组件初始化失败: {e}")
-            import traceback
-            logger.error(traceback.format_exc())
+            logger.error(f"[CoreEngine] 配置加载失败: {e}")
             return False
 
+        # 导入核心模块
+        from trading_core.exchange_client import get_exchange_client
+        from trading_core.risk_manager import get_risk_manager
+        from trading_core.order_executor import get_order_executor
+        from trading_core.strategy_engine_adapter import (get_strategy_manager,
+                                                          StrategyConfig)
+        from strategy.strategies import StrategyManager
+        from trading_core.session_manager import SessionManager
+        from trading_core.event_bus import get_event_bus
 
-# ==================== 健康检查 ====================
-
-@app.route('/health', methods=['GET'])
-def health():
-    """健康检查端点"""
-    global _initialized
-    status = {
-        'status': 'ok' if _initialized else 'initializing',
-        'initialized': _initialized,
-        'exchange_connected': _exchange.is_connected() if _exchange else False,
-        'auto_trading': _order_executor.auto_trading if _order_executor else False,
-        'strategy_running': _strategy_manager._running if _strategy_manager else False,
-        'timestamp': time.time()
-    }
-    return jsonify(status)
-
-
-# ==================== 状态查询 API ====================
-
-@app.route('/api/status', methods=['GET'])
-def get_status():
-    """获取系统完整状态"""
-    global _exchange, _risk_manager, _order_executor, _strategy_manager, _initialized
-
-    if not _initialized:
-        return jsonify({'error': '核心引擎未初始化'}), 503
-
-    try:
-        balance = _exchange.get_balance() if _exchange else {}
-        positions = _exchange.get_positions() if _exchange else []
-        risk_status = _risk_manager.get_status() if _risk_manager else {}
-        strategy_status = _strategy_manager.get_status() if _strategy_manager else {}
-        executor_status = _order_executor.get_status() if _order_executor else {'auto_trading': False}
-
-        total_unrealized = sum(p.get('unrealized_pnl', 0) for p in positions)
-        balance_amount = balance.get('total_usdt', 0) if isinstance(balance, dict) else 0
-
-        if risk_status is not None:
-            risk_status['current_positions_count'] = len(positions)
-
-        return jsonify({
-            'balance': balance_amount,
-            'unrealized_pnl': round(total_unrealized, 2),
-            'daily_pnl': risk_status.get('daily_pnl', 0) if risk_status else 0,
-            'positions': positions,
-            'auto_trading': executor_status.get('auto_trading', False) if executor_status else False,
-            'risk': risk_status or {},
-            'strategy': strategy_status or {},
-            'exchange_connected': _exchange.is_connected() if _exchange else False,
-            'timestamp': time.time()
-        })
-    except Exception as e:
-        logger.error(f"获取状态失败: {e}")
-        return jsonify({'error': str(e)}), 500
-
-
-@app.route('/api/balance', methods=['GET'])
-def get_balance():
-    """获取账户余额"""
-    global _exchange
-    if not _initialized or _exchange is None:
-        return jsonify({'error': '引擎未初始化'}), 503
-    try:
-        balance = _exchange.get_balance()
-        return jsonify({'success': True, 'data': balance})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/positions', methods=['GET'])
-def get_positions():
-    """获取当前持仓"""
-    global _exchange
-    if not _initialized or _exchange is None:
-        return jsonify({'error': '引擎未初始化'}), 503
-    try:
-        positions = _exchange.get_positions()
-        return jsonify({'success': True, 'data': positions})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/connection_status', methods=['GET'])
-def get_connection_status():
-    """获取连接状态"""
-    global _exchange
-    if not _initialized or _exchange is None:
-        return jsonify({'connected': False, 'error': '引擎未初始化'})
-    try:
-        status = _exchange.get_connection_status()
-        return jsonify({'success': True, 'data': status})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)})
-
-
-# ==================== 交易控制 API ====================
-
-@app.route('/api/trading/start', methods=['POST'])
-def start_trading():
-    """启动自动交易"""
-    global _order_executor
-    if not _initialized or _order_executor is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        _order_executor.start_auto_trading()
-        logger.info("[API] ✅ 自动交易已启动")
-        return jsonify({'success': True, 'message': '自动交易已启动'})
-    except Exception as e:
-        logger.error(f"[API] 启动自动交易失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/trading/stop', methods=['POST'])
-def stop_trading():
-    """停止自动交易"""
-    global _order_executor
-    if not _initialized or _order_executor is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        _order_executor.stop_auto_trading()
-        logger.info("[API] ✅ 自动交易已停止")
-        return jsonify({'success': True, 'message': '自动交易已停止'})
-    except Exception as e:
-        logger.error(f"[API] 停止自动交易失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/trading/emergency_stop', methods=['POST'])
-def emergency_stop():
-    """紧急停止 - 平掉所有持仓"""
-    global _order_executor
-    if not _initialized or _order_executor is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        success = _order_executor.emergency_stop()
-        logger.info(f"[API] {'✅' if success else '❌'} 紧急停止完成")
-        return jsonify({'success': success, 'message': '紧急停止完成' if success else '紧急停止失败'})
-    except Exception as e:
-        logger.error(f"[API] 紧急停止失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-# ==================== 策略控制 API ====================
-
-@app.route('/api/strategies/engine/start', methods=['POST'])
-def start_strategy_engine():
-    """启动策略引擎"""
-    global _strategy_manager
-    if not _initialized or _strategy_manager is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        if _strategy_manager._running:
-            return jsonify({'success': True, 'message': '策略引擎已在运行中'})
-
-        _strategy_manager.start(interval=60)
-        _strategy_manager.start_all()
-
-        if _strategy_manager._running:
-            logger.info("[API] ✅ 策略引擎已启动")
-            return jsonify({'success': True, 'message': '策略引擎已启动'})
+        # ==================== 初始化会话管理器（多交易所） ====================
+        logger.info("[CoreEngine] 初始化会话管理器...")
+        _session_manager = SessionManager()
+        init_results = _session_manager.initialize_all()
+        
+        connected_exchanges = [ex for ex, ok in init_results.items() if ok]
+        failed_exchanges = [ex for ex, ok in init_results.items() if not ok]
+        logger.info(f"[CoreEngine] 交易所初始化结果: 成功={len(connected_exchanges)}, 失败={len(failed_exchanges)}")
+        if failed_exchanges:
+            logger.warning(f"[CoreEngine] 以下交易所初始化失败: {failed_exchanges}")
+        
+        # 获取默认交易所（OKX）会话中的 exchange_client
+        okx_session = _session_manager.get_session('okx')
+        if okx_session:
+            _exchange = okx_session.exchange_client
+            engine_state['exchange_connected'] = okx_session.is_connected()
+            # 更新策略和自动交易状态（会话管理器已自动启动）
+            status = okx_session.get_status()
+            if status.get('strategy_running') or status.get('auto_trading'):
+                engine_state['strategy_running'] = status.get('strategy_running', False)
+                engine_state['auto_trading'] = status.get('auto_trading', False)
+            logger.info(f"[CoreEngine] OKX 交易所连接状态: {engine_state['exchange_connected']}")
         else:
-            return jsonify({'success': False, 'error': '策略引擎启动失败'})
-    except Exception as e:
-        logger.error(f"[API] 启动策略引擎失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+            logger.warning("[CoreEngine] OKX 会话不可用，降级为直接创建交易所客户端")
+            _exchange = get_exchange_client()
+            engine_state['exchange_connected'] = _exchange.is_connected() if _exchange else False
+        
+        # 如果 OKX 未连接，等待连接
+        if _exchange and not engine_state['exchange_connected']:
+            for i in range(30):
+                if _exchange.is_connected():
+                    engine_state['exchange_connected'] = True
+                    logger.info("[CoreEngine] 交易所连接成功")
+                    break
+                logger.info(f"[CoreEngine] 等待交易所连接 ({i+1}/30)...")
+                time.sleep(1)
+            else:
+                logger.warning("[CoreEngine] 交易所连接超时，以降级模式运行")
 
+        # 初始化风控
+        logger.info("[CoreEngine] 初始化风控管理器...")
+        _risk_manager = get_risk_manager()
+        if _risk_manager is None:
+            logger.error("[CoreEngine] 风控管理器初始化失败")
+            return False
+        logger.info("[CoreEngine] 风控管理器初始化成功")
 
-@app.route('/api/strategies/engine/stop', methods=['POST'])
-def stop_strategy_engine():
-    """停止策略引擎"""
-    global _strategy_manager
-    if not _initialized or _strategy_manager is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        _strategy_manager.stop()
-        logger.info("[API] ✅ 策略引擎已停止")
-        return jsonify({'success': True, 'message': '策略引擎已停止'})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        # 初始化订单执行器（使用 OKX 交易所客户端）
+        logger.info("[CoreEngine] 初始化订单执行器...")
+        _order_executor = get_order_executor()
+        if _order_executor is None:
+            logger.error("[CoreEngine] 订单执行器初始化失败")
+            return False
+        logger.info("[CoreEngine] 订单执行器初始化成功")
 
+        # 初始化 EventBus（事件总线，用于 WebSocket 数据驱动）
+        _event_bus = get_event_bus()
+        logger.info("[CoreEngine] 事件总线已初始化")
 
-@app.route('/api/strategies', methods=['GET'])
-def get_strategies():
-    """获取策略状态"""
-    global _strategy_manager
-    if not _initialized or _strategy_manager is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        status = _strategy_manager.get_status()
-        from trading_core.strategy_engine_adapter import SYMBOLS, TIMEFRAMES
-        status['monitored_symbols'] = SYMBOLS
-        status['monitored_timeframes'] = TIMEFRAMES
-        status['scan_interval'] = 60
-        return jsonify({'success': True, 'data': status})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/strategies/<name>/start', methods=['POST'])
-def start_strategy(name):
-    """启动指定策略"""
-    global _strategy_manager
-    if not _initialized or _strategy_manager is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        success = _strategy_manager.start_strategy(name)
-        return jsonify({'success': success, 'message': f'策略 {name} 已启动' if success else f'启动失败'})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/strategies/<name>/stop', methods=['POST'])
-def stop_strategy(name):
-    """停止指定策略"""
-    global _strategy_manager
-    if not _initialized or _strategy_manager is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        success = _strategy_manager.stop_strategy(name)
-        return jsonify({'success': success, 'message': f'策略 {name} 已停止' if success else f'停止失败'})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-# ==================== 信号执行 API ====================
-
-@app.route('/api/signal/execute', methods=['POST'])
-def execute_signal():
-    """执行交易信号"""
-    global _order_executor, _risk_manager
-    if not _initialized or _order_executor is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        data = request.get_json()
-        if not data or 'symbol' not in data or 'action' not in data:
-            return jsonify({'success': False, 'error': '缺少必要参数'})
-
-        symbol = data['symbol']
-        action = data['action']  # 'open_long', 'open_short', 'close_long', 'close_short'
-        price = data.get('price', 0)
-        confidence = data.get('confidence', 0.5)
-        reason = data.get('reason', '')
-
-        # 执行前检查风控
-        if _risk_manager and not _risk_manager.can_open_position():
-            logger.warning(f"[API] 风控阻止开仓: {symbol}")
-            return jsonify({'success': False, 'error': '风控限制，无法开仓'})
-
-        result = _order_executor.execute_signal(
-            symbol=symbol,
-            action=action,
-            price=price,
-            confidence=confidence,
-            reason=reason
+        # 初始化策略管理器（需要传入已初始化的组件）
+        logger.info("[CoreEngine] 初始化策略管理器...")
+        _strategy_manager = get_strategy_manager(
+            exchange=_exchange,
+            risk_manager=_risk_manager,
+            order_executor=_order_executor,
+            event_bus=_event_bus  # 传入 EventBus 实例，启用 WebSocket 数据驱动
         )
+        if _strategy_manager is None:
+            logger.error("[CoreEngine] 策略管理器初始化失败")
+            return False
+        logger.info("[CoreEngine] 策略管理器初始化成功")
 
-        if result:
-            logger.info(f"[API] ✅ 信号执行成功: {symbol} {action}")
-            return jsonify({'success': True, 'message': '信号已执行', 'data': result})
+        # 启用 WebSocket 数据驱动模式（EventBus 推送 K线数据到策略引擎）
+        _strategy_manager.enable_ws_mode(True)
+        logger.info("[CoreEngine] WebSocket 数据驱动模式已启用")
+
+        # 初始化AI决策日志
+        logger.info("[CoreEngine] 初始化AI决策日志...")
+        from trading_core.ai_decision_logger import get_decision_logger
+        _ai_decision_logger = get_decision_logger()
+        if _ai_decision_logger is None:
+            logger.warning("[CoreEngine] AI决策日志初始化失败，降级运行")
         else:
-            return jsonify({'success': False, 'error': '信号执行失败'})
+            logger.info("[CoreEngine] AI决策日志初始化成功")
+
+        # 初始化通知器
+        logger.info("[CoreEngine] 初始化通知器...")
+        from trading_core.notifier import get_notifier
+        _notifier = get_notifier()
+        if _notifier is None:
+            logger.warning("[CoreEngine] 通知器初始化失败，降级运行")
+        else:
+            logger.info("[CoreEngine] 通知器初始化成功")
+
+        # 初始化计算缓存
+        logger.info("[CoreEngine] 初始化计算缓存...")
+        from trading_core.computation_cache import get_cache
+        _computation_cache = get_cache()
+        if _computation_cache is None:
+            logger.warning("[CoreEngine] 计算缓存初始化失败，降级运行")
+        else:
+            logger.info("[CoreEngine] 计算缓存初始化成功")
+
+        # 初始化数据清理
+        logger.info("[CoreEngine] 初始化数据清理...")
+        from data_cleanup import DataCleanup
+        _cleanup = DataCleanup()
+        logger.info("[CoreEngine] 数据清理初始化成功")
+
+        engine_state['initialized'] = True
+        engine_state['status'] = 'running'
+        logger.info("[CoreEngine] 所有组件初始化完成")
+        return True
+
     except Exception as e:
-        logger.error(f"[API] 执行信号失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        logger.error(f"[CoreEngine] 组件初始化失败: {e}")
+        logger.exception(e)
+        return False
 
 
-@app.route('/api/position/close', methods=['POST'])
-def close_position():
-    """平仓指定交易对"""
-    global _exchange
-    if not _initialized or _exchange is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        data = request.get_json()
-        symbol = data.get('symbol', '')
-        if not symbol:
-            return jsonify({'success': False, 'error': '缺少交易对'})
-        success = _exchange.close_position(symbol)
-        return jsonify({'success': success, 'message': f'平仓{"成功" if success else "失败"}: {symbol}'})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+def get_session_manager() -> Optional[Any]:
+    """获取会话管理器实例"""
+    return _session_manager
 
 
-@app.route('/api/position/close_all', methods=['POST'])
-def close_all_positions():
-    """平掉所有持仓"""
-    global _exchange
-    if not _initialized or _exchange is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        success = _exchange.close_all_positions()
-        return jsonify({'success': success, 'message': '全部平仓完成' if success else '部分平仓失败'})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+# ============ HTTP API 处理 ============
+
+# 简单的API密钥验证
+API_KEY = os.environ.get('ENGINE_API_KEY', '')
+API_SECRET = os.environ.get('ENGINE_API_SECRET', '')
 
 
-# ==================== 交易记录 API ====================
-
-@app.route('/api/trades', methods=['GET'])
-def get_trades():
-    """获取交易记录"""
-    global _order_executor
-    if not _initialized or _order_executor is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        limit = request.args.get('limit', 100, type=int)
-        offset = request.args.get('offset', 0, type=int)
-        symbol = request.args.get('symbol', '')
-        side = request.args.get('side', '')
-        status = request.args.get('status', '')
-
-        trades = _order_executor.get_recent_trades(limit + offset)
-
-        # 筛选
-        if symbol:
-            trades = [t for t in trades if symbol.upper() in t.get('symbol', '').upper()]
-        if side:
-            trades = [t for t in trades if t.get('side', '').upper() == side.upper()]
-        if status:
-            trades = [t for t in trades if t.get('status', '').lower() == status.lower()]
-
-        total = len(trades)
-        trades = trades[offset:offset + limit]
-
-        return jsonify({
-            'success': True,
-            'data': trades,
-            'total': total,
-            'offset': offset,
-            'limit': limit
-        })
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+def require_auth(func):
+    """API认证装饰器"""
+    @wraps(func)
+    def wrapper(self, *args, **kwargs):
+        if not API_KEY:
+            return func(self, *args, **kwargs)
+        auth_header = self.headers.get('Authorization', '')
+        if auth_header.startswith('Bearer '):
+            token = auth_header[7:]
+            # 简单验证：token = md5(api_key + ":" + secret)
+            expected = hashlib.md5(
+                f"{API_KEY}:{API_SECRET}".encode()
+            ).hexdigest()
+            if token == expected:
+                return func(self, *args, **kwargs)
+        self.send_response(401)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps({'error': 'Unauthorized'}).encode())
+    return wrapper
 
 
-@app.route('/api/signals', methods=['GET'])
-def get_signals():
-    """获取信号记录"""
-    global _order_executor
-    if not _initialized or _order_executor is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        limit = request.args.get('limit', 100, type=int)
-        offset = request.args.get('offset', 0, type=int)
-        signals = _order_executor.get_recent_signals(limit + offset)
-        total = len(signals)
-        signals = signals[offset:offset + limit]
-        return jsonify({
-            'success': True,
-            'data': signals,
-            'total': total,
-            'offset': offset,
-            'limit': limit
-        })
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+class APIHandler(BaseHTTPRequestHandler):
+    """HTTP API处理器"""
 
+    def log_message(self, format, *args):
+        """重写日志方法，使用logger"""
+        logger.info(f"[API] {self.client_address[0]} - {format % args}")
 
-# ==================== K线数据 API ====================
+    def _send_json(self, data, status=200):
+        """发送JSON响应"""
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+        self.end_headers()
+        self.wfile.write(json.dumps(data, ensure_ascii=False).encode('utf-8'))
 
-@app.route('/api/ohlcv', methods=['GET'])
-def get_ohlcv():
-    """获取K线数据"""
-    global _exchange
-    if not _initialized or _exchange is None:
-        return jsonify({'error': '引擎未初始化'}), 503
-    try:
-        symbol = request.args.get('symbol', 'BTC/USDT')
-        timeframe = request.args.get('timeframe', '1h')
-        limit = request.args.get('limit', 200, type=int)
-        ohlcv = _exchange.get_ohlcv(symbol, timeframe=timeframe, limit=limit)
-        if ohlcv is None:
-            return jsonify({'error': '获取K线数据失败'})
-        return jsonify({'ohlcv': ohlcv})
-    except Exception as e:
-        logger.error(f"获取K线数据失败: {e}")
-        return jsonify({'error': str(e)}), 500
+    def do_OPTIONS(self):
+        """处理CORS预检请求"""
+        self.send_response(200)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+        self.end_headers()
 
+    def do_GET(self):
+        """处理GET请求"""
+        import urllib.parse
+        path = self.path.split('?')[0]
+        params = {}
+        if '?' in self.path:
+            for param in self.path.split('?')[1].split('&'):
+                if '=' in param:
+                    k, v = param.split('=', 1)
+                    params[k] = urllib.parse.unquote(v)  # 解码 URL 编码（如 %2F -> /）
 
-# ==================== 交易对查询 API ====================
+        if path == '/health' or path == '/api/health':
+            self._handle_health()
+        elif path == '/api/dashboard':
+            self._handle_dashboard()
+        elif path == '/api/signals':
+            self._handle_signals(params)
+        elif path == '/api/trades':
+            self._handle_trades(params)
+        elif path == '/api/signal_logs':
+            self._handle_signal_logs(params)
+        elif path == '/api/status':
+            self._handle_status()
+        elif path == '/api/balance':
+            self._handle_balance()
+        elif path == '/api/positions':
+            self._handle_positions()
+        elif path == '/api/trading/orders':
+            self._handle_trading_orders(params)
+        elif path == '/api/ohlcv':
+            self._handle_ohlcv(params)
+        elif path == '/api/ticker/all':
+            self._handle_ticker_all(params)
+        elif path == '/api/markets':
+            self._handle_markets(params)
+        elif path == '/api/markets/search':
+            self._handle_markets_search(params)
+        elif path == '/api/markets/price':
+            self._handle_market_price(params)
+        elif path == '/api/connection_status':
+            self._handle_connection_status()
+        elif path == '/api/risk/metrics':
+            self._handle_risk_metrics()
+        elif path == '/api/analytics/pnl':
+            self._handle_analytics_pnl()
+        elif path == '/api/analytics/stats':
+            self._handle_analytics_stats()
+        elif path == '/api/strategy/config':
+            self._handle_strategy_config()
+        elif path == '/api/strategy/config/detail':
+            self._handle_strategy_config_detail()
+        elif path.startswith('/api/trading/cancel/'):
+            # 提取 order_id: /api/trading/cancel/<order_id>
+            order_id = path.split('/api/trading/cancel/')[1].split('?')[0] if '/api/trading/cancel/' in path else ''
+            self._handle_trading_cancel(order_id)
+        elif path == '/api/paper_trading/status':
+            self._handle_paper_trading_status()
+        elif path == '/api/backtest':
+            self._handle_backtest(params)
+        elif path == '/api/backtest/multi':
+            self._handle_backtest_multi(params)
+        elif path == '/api/backtest/grid':
+            self._handle_backtest_grid(params)
+        elif path == '/api/backtest/monte':
+            self._handle_backtest_monte(params)
+        elif path == '/api/backtest/equity_curve':
+            self._handle_backtest_equity(params)
+        elif path == '/api/strategies':
+            self._handle_strategies(params)
+        elif path == '/api/settings':
+            self._handle_settings()
+        else:
+            self._send_json({'error': 'Not Found'}, 404)
 
-@app.route('/api/markets', methods=['GET'])
-def get_markets():
-    """获取所有可交易交易对列表"""
-    global _exchange
-    if not _initialized or _exchange is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        quote = request.args.get('quote', 'USDT')
-        active_only = request.args.get('active_only', 'true').lower() == 'true'
-        symbols = _exchange.get_symbols(quote_currency=quote, active_only=active_only)
-        return jsonify({'success': True, 'data': symbols, 'total': len(symbols)})
-    except Exception as e:
-        logger.error(f"获取交易对列表失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+    def do_POST(self):
+        """处理POST请求"""
+        path = self.path.split('?')[0]
+        content_length = int(self.headers.get('Content-Length', 0))
+        body = self.rfile.read(content_length).decode('utf-8') if content_length else '{}'
+        try:
+            data = json.loads(body)
+        except json.JSONDecodeError:
+            data = {}
 
+        if path == '/api/trade':
+            self._handle_trade(data)
+        elif path == '/api/strategy/start':
+            self._handle_start_strategy(data)
+        elif path == '/api/strategy/stop':
+            self._handle_stop_strategy()
+        elif path == '/api/auto_trading/start':
+            self._handle_start_auto_trading()
+        elif path == '/api/auto_trading/stop':
+            self._handle_stop_auto_trading()
+        elif path == '/api/trading/start':
+            self._handle_start_auto_trading()
+        elif path == '/api/trading/stop':
+            self._handle_stop_auto_trading()
+        elif path == '/api/trading/emergency_stop':
+            self._handle_emergency_stop()
+        elif path == '/api/trading/order':
+            self._handle_trading_order(data)
+        elif path == '/api/strategy/config':
+            self._handle_strategy_config_update(data)
+        elif path.startswith('/api/trading/cancel/'):
+            order_id = path.split('/api/trading/cancel/')[1].split('?')[0] if '/api/trading/cancel/' in path else ''
+            self._handle_trading_cancel(order_id)
+        elif path == '/api/paper_trading/enable':
+            self._handle_paper_trading_enable()
+        elif path == '/api/paper_trading/disable':
+            self._handle_paper_trading_disable()
+        elif path == '/api/backtest':
+            self._handle_backtest(data)
+        elif path == '/api/backtest/multi':
+            self._handle_backtest_multi(data)
+        else:
+            self._send_json({'error': 'Not Found'}, 404)
 
-@app.route('/api/markets/search', methods=['GET'])
-def search_markets():
-    """搜索交易对"""
-    global _exchange
-    if not _initialized or _exchange is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        q = request.args.get('q', '').upper().strip()
-        quote = request.args.get('quote', 'USDT')
-        active_only = request.args.get('active_only', 'true').lower() == 'true'
-        if not q:
-            return jsonify({'success': False, 'error': '请提供搜索关键词'})
-        symbols = _exchange.get_symbols(quote_currency=quote, active_only=active_only)
-        results = [s for s in symbols if q in s]
-        return jsonify({'success': True, 'data': results, 'total': len(results), 'keyword': q})
-    except Exception as e:
-        logger.error(f"搜索交易对失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/markets/price', methods=['GET'])
-def get_market_price():
-    """获取指定交易对的当前价格"""
-    global _exchange
-    if not _initialized or _exchange is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        symbol = request.args.get('symbol', 'BTC/USDT')
-        price = _exchange.get_current_price(symbol)
-        if price is None:
-            return jsonify({'success': False, 'error': f'获取 {symbol} 价格失败'})
-        return jsonify({'success': True, 'symbol': symbol, 'price': price})
-    except Exception as e:
-        logger.error(f"获取交易对价格失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-# ==================== 策略更新 API ====================
-
-@app.route('/api/strategies/<name>/update', methods=['POST'])
-def update_strategy(name):
-    """更新策略参数"""
-    global _strategy_manager
-    if not _initialized or _strategy_manager is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        data = request.get_json()
-        config = _strategy_manager.configs.get(name)
-        if config is None:
-            return jsonify({'success': False, 'error': f'策略 {name} 不存在'})
-        if 'symbols' in data:
-            config.symbols = data['symbols']
-        if 'timeframes' in data:
-            config.timeframes = data['timeframes']
-        if 'position_size_usdt' in data:
-            config.position_size_usdt = float(data['position_size_usdt'])
-        if 'max_positions' in data:
-            config.max_positions = int(data['max_positions'])
-        if 'enabled' in data:
-            config.enabled = bool(data['enabled'])
-        if 'params' in data:
-            config.params.update(data['params'])
-        return jsonify({'success': True, 'message': f'策略 {name} 已更新'})
-    except Exception as e:
-        logger.error(f"更新策略失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/strategies/stats', methods=['GET'])
-def get_strategy_stats():
-    """获取策略信号统计"""
-    global _strategy_manager
-    if not _initialized or _strategy_manager is None:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        days = request.args.get('days', 7, type=int)
-        stats = _strategy_manager.get_signal_stats(days)
-        return jsonify({'success': True, 'data': stats})
-    except Exception as e:
-        logger.error(f"获取策略统计失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-# ==================== 策略配置管理 API ====================
-
-@app.route('/api/strategy/config', methods=['GET'])
-def get_strategy_mode_config():
-    """获取策略配置（模式、共识策略等）"""
-    try:
-        config_path = os.path.join('data', 'strategy_config.json')
-        default_config = {
-            'mode': 'single',
-            'singleStrategy': 'MA99_MTF',
-            'consensusStrategies': ['MA99_MTF'],
-            'consensusThreshold': 0.66
-        }
-        if os.path.exists(config_path):
-            with open(config_path, 'r', encoding='utf-8') as f:
-                config = json.load(f)
-                return jsonify({'success': True, 'data': {**default_config, **config}})
-        return jsonify({'success': True, 'data': default_config})
-    except Exception as e:
-        logger.error(f"获取策略配置失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/strategy/config', methods=['POST'])
-def update_strategy_mode_config():
-    """更新策略配置"""
-    try:
-        data = request.get_json()
-        if not data or 'mode' not in data:
-            return jsonify({'success': False, 'error': '缺少必要参数'})
-        config_path = os.path.join('data', 'strategy_config.json')
-        os.makedirs(os.path.dirname(config_path), exist_ok=True)
-        with open(config_path, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        logger.info(f"[API] ✅ 策略配置已更新: {data.get('mode')} 模式")
-        return jsonify({'success': True, 'message': '策略配置已保存'})
-    except Exception as e:
-        logger.error(f"更新策略配置失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-# ==================== 回测 API ====================
-
-@app.route('/api/backtest/run', methods=['POST'])
-def run_backtest():
-    """运行策略回测"""
-    global _exchange
-    if not _initialized:
-        return jsonify({'success': False, 'error': '引擎未初始化'}), 503
-    try:
-        data = request.get_json()
-        symbol = data.get('symbol', 'BTC/USDT')
-        timeframe = data.get('timeframe', '1h')
-        days = data.get('days', 30)
-        initial_balance = data.get('initial_balance', 1000.0)
-        stop_loss = data.get('stop_loss', 2.0) / 100.0
-        take_profit = data.get('take_profit', 4.0) / 100.0
-        position_size_pct = data.get('position_size_pct', 0.1)
-
-        from trading_core.backtest_engine import run_backtest as _run_backtest
-        result = _run_backtest(
-            symbol=symbol, timeframe=timeframe, days=days,
-            initial_balance=initial_balance, stop_loss_pct=stop_loss,
-            take_profit_pct=take_profit, position_size_pct=position_size_pct
-        )
-        return jsonify(result)
-    except Exception as e:
-        logger.error(f"执行回测失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/backtest/params', methods=['GET'])
-def get_backtest_params():
-    """获取回测支持的可选参数"""
-    return jsonify({
-        'success': True,
-        'data': {
-            'symbols': ['BTC/USDT', 'ETH/USDT', 'SOL/USDT', 'BNB/USDT', 'XRP/USDT',
-                        'ADA/USDT', 'AVAX/USDT', 'LINK/USDT', 'DOGE/USDT', 'DOT/USDT'],
-            'timeframes': ['15m', '1h', '4h'],
-            'days_options': [7, 14, 30, 60, 90],
-            'defaults': {
-                'initial_balance': 1000.0,
-                'stop_loss': 2.0,
-                'take_profit': 4.0,
-                'position_size_pct': 0.1
+    @require_auth
+    def _handle_health(self):
+        """处理健康检查"""
+        # 构建交易所摘要（兼容旧前端 status_exchange 数据格式）
+        summary = {}
+        if _exchange:
+            ex_health = _exchange.get_health()
+            summary[_exchange.name] = {
+                'connected': ex_health == 'green',
+                'health': ex_health,
+                'ping': None,
+                'name': _exchange.name,
             }
+            if _exchange.name == 'binance':
+                summary['binance'].update({
+                    'spot_connected': False,
+                    'future_connected': False,
+                    'future_mode': 'USDT-M',
+                    'rest_latency_ms': None,
+                    'ws_latency_ms': None,
+                    'ws_heartbeat_success': None,
+                    'ws_heartbeat_received': None,
+                    'error_count_5m': None,
+                })
+            elif _exchange.name == 'okx':
+                summary['okx']['inst_type'] = 'SWAP'
+        data = {
+            'status': engine_state['status'],
+            'initialized': engine_state['initialized'],
+            'exchange_connected': engine_state['exchange_connected'],
+            'strategy_running': engine_state['strategy_running'],
+            'auto_trading': engine_state['auto_trading'],
+            'timestamp': time.time(),
+            'exchange_summary': summary
         }
-    })
+        self._send_json(data)
 
+    @require_auth
+    def _handle_dashboard(self):
+        """处理仪表盘数据（带缓存，避免高频请求压垮交易所API）"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
 
-# ==================== 信号日志 API ====================
+        now = time.time()
+        with _dashboard_cache['lock']:
+            if _dashboard_cache['data'] and (now - _dashboard_cache['timestamp']) < _DASHBOARD_CACHE_TTL:
+                self._send_json(_dashboard_cache['data'])
+                return
 
-@app.route('/api/signal_logs', methods=['GET'])
-def get_signal_logs():
-    """获取策略监控信号日志"""
-    try:
-        limit = request.args.get('limit', 100, type=int)
-        log_file = os.path.join('data', 'trade_signals.json')
-        logs = []
-        if os.path.exists(log_file):
-            with open(log_file, 'r', encoding='utf-8') as f:
-                for line in f:
-                    line = line.strip()
-                    if line:
+        try:
+            data = {
+                'status': 'running',
+                'exchange_connected': engine_state['exchange_connected'],
+                'strategy_running': engine_state['strategy_running'],
+                'auto_trading': engine_state['auto_trading'],
+                'account': _exchange.get_account_summary() if _exchange else {},
+                'positions': _exchange.get_positions() if _exchange else [],
+                'risk_metrics': _risk_manager.get_status() if _risk_manager else {},
+                'timestamp': time.time()
+            }
+            with _dashboard_cache['lock']:
+                _dashboard_cache['data'] = data
+                _dashboard_cache['timestamp'] = now
+            self._send_json(data)
+        except Exception as e:
+            logger.error(f"[API] 获取仪表盘数据失败: {e}")
+            # 返回缓存数据（即使过期）
+            with _dashboard_cache['lock']:
+                if _dashboard_cache['data']:
+                    self._send_json(_dashboard_cache['data'])
+                else:
+                    self._send_json({'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_balance(self):
+        """处理余额查询"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            balance = _exchange.get_balance() if _exchange else {}
+            self._send_json(balance)
+        except Exception as e:
+            logger.error(f"[API] 获取余额失败: {e}")
+            self._send_json({'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_positions(self):
+        """处理持仓查询"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            positions = _exchange.get_positions() if _exchange else []
+            self._send_json({'success': True, 'data': positions})
+        except Exception as e:
+            logger.error(f"[API] 获取持仓失败: {e}")
+            self._send_json({'success': True, 'data': []})
+
+    @require_auth
+    def _handle_ohlcv(self, params):
+        """处理K线查询"""
+        # K线查询不需要完整初始化，只要交易所可访问即可
+        # 允许在 exchange 未连接时返回空数据（而非 503），让前端有降级方案
+        try:
+            symbol = params.get('symbol', 'BTC/USDT')
+            timeframe = params.get('timeframe', '1h')
+            limit = int(params.get('limit', 200))
+            exchange_name = params.get('exchange', '')
+            
+            # 根据 exchange 参数路由到正确的交易所 session
+            exchange = _exchange
+            if exchange_name and _session_manager:
+                session = _session_manager.get_session(exchange_name)
+                if session and hasattr(session, 'exchange_client'):
+                    exchange = session.exchange_client
+            
+            if not exchange:
+                self._send_json({'success': False, 'error': 'Exchange not available', 'data': []}, 503)
+                return
+            
+            # 统一前端符号格式：前端统一用 BTC-USDT (dash)，后端根据交易所转换
+            # OKX 使用 - 分隔符 (BTC-USDT)，Binance/Bybit 使用 / 分隔符 (BTC/USDT)
+            if exchange_name and exchange_name.lower() == 'okx':
+                # OKX: 保持 dash 格式，如果收到 slash 则转换
+                if '/' in symbol:
+                    symbol = symbol.replace('/', '-')
+            else:
+                # Binance / Bybit: 需要 slash 格式，如果收到 dash 则转换
+                if '-' in symbol:
+                    symbol = symbol.replace('-', '/')
+            
+            logger.info(f"[API] OHLCV: exchange={exchange_name or 'default'}, symbol={symbol}, timeframe={timeframe}, limit={limit}")
+            ohlcv = exchange.get_ohlcv(symbol=symbol, timeframe=timeframe, limit=limit)
+            if ohlcv is None or len(ohlcv) == 0:
+                self._send_json({'success': False, 'error': 'Failed to fetch OHLCV data', 'data': []}, 503)
+            else:
+                try:
+                    # 转换为前端对象格式 + 将 numpy int64 转为原生 int（确保 JSON 可序列化）
+                    formatted = []
+                    for k in ohlcv:
                         try:
-                            log_entry = json.loads(line)
-                            if 'event_type' in log_entry:
-                                logs.append(log_entry)
-                        except json.JSONDecodeError:
+                            ts = int(k[0]) if k[0] is not None else 0
+                            # lightweight-charts 需要秒级时间戳：毫秒→除以1000，秒→保持不变
+                            ts_seconds = int(ts / 1000) if ts > 1e12 else ts
+                            formatted.append({
+                                'time': ts_seconds,
+                                'open': float(k[1]) if k[1] is not None else 0,
+                                'high': float(k[2]) if k[2] is not None else 0,
+                                'low': float(k[3]) if k[3] is not None else 0,
+                                'close': float(k[4]) if k[4] is not None else 0,
+                                'volume': float(k[5]) if k[5] is not None else 0,
+                            })
+                        except (TypeError, ValueError, OverflowError):
                             continue
-        logs = sorted(logs, key=lambda x: x.get('timestamp', ''), reverse=True)[:limit]
-        return jsonify({'success': True, 'data': logs})
-    except Exception as e:
-        logger.error(f"获取信号日志失败: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+                    logger.info(f"[API] OHLCV: 返回 {len(formatted)} 条数据")
+                    self._send_json({'success': True, 'data': formatted})
+                except Exception as fmt_e:
+                    logger.error(f"[API] OHLCV 格式转换失败: {fmt_e}")
+                    self._send_json({'success': False, 'error': str(fmt_e), 'data': []}, 500)
+        except Exception as e:
+            logger.error(f"[API] 获取K线失败: {e}", exc_info=True)
+            self._send_json({'success': False, 'error': str(e), 'data': []}, 500)
 
+    @require_auth
+    def _handle_ticker_all(self, params):
+        """获取所有交易对实时行情"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            import config
+            exchange_name = params.get('exchange', '')
+            # 获取交易所客户端
+            exchange = _exchange
+            if exchange_name and _session_manager:
+                session = _session_manager.get_session(exchange_name)
+                if session and hasattr(session, 'exchange_client'):
+                    exchange = session.exchange_client
+            
+            if not exchange:
+                self._send_json({'success': True, 'data': []})
+                return
+            
+            tickers = []
+            for symbol in config.SYMBOLS:
+                try:
+                    ticker = exchange.get_ticker(symbol)
+                    if ticker:
+                        tickers.append({
+                            'symbol': symbol,
+                            'last': float(ticker.get('last', 0)),
+                            'change': float(ticker.get('change', 0)),
+                            'changePercent': float(ticker.get('percentage', 0)),
+                            'high': float(ticker.get('high', 0)),
+                            'low': float(ticker.get('low', 0)),
+                            'volume': float(ticker.get('volume', 0)),
+                            'quoteVolume': float(ticker.get('quoteVolume', 0)),
+                        })
+                except Exception as e:
+                    logger.debug(f"[API] 获取 {symbol} 行情失败: {e}")
+                    continue
+            
+            self._send_json({'success': True, 'data': tickers})
+        except Exception as e:
+            logger.error(f"[API] 获取行情失败: {e}")
+            self._send_json({'success': True, 'data': []})
 
-# ==================== 仪表盘数据 API ====================
+    @require_auth
+    def _handle_markets(self, params):
+        """获取所有可交易交易对列表"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            import config
+            quote = params.get('quote', 'USDT')
+            active_only = params.get('active_only', 'true').lower() == 'true'
+            exchange_name = params.get('exchange', '')
+            
+            # 获取交易所客户端
+            exchange = _exchange
+            if exchange_name and _session_manager:
+                session = _session_manager.get_session(exchange_name)
+                if session and hasattr(session, 'exchange_client'):
+                    exchange = session.exchange_client
+            
+            if not exchange:
+                self._send_json({'success': True, 'data': []})
+                return
+            
+            # 从配置获取交易对列表
+            symbols = getattr(config, 'SYMBOLS', [])
+            markets = []
+            for symbol in symbols:
+                if quote and not symbol.endswith(f'/{quote}') and not symbol.endswith(f'-{quote}'):
+                    continue
+                markets.append({
+                    'symbol': symbol,
+                    'base': symbol.split('/')[0].split('-')[0],
+                    'quote': quote,
+                    'active': True,
+                })
+            
+            self._send_json({'success': True, 'data': markets})
+        except Exception as e:
+            logger.error(f"[API] 获取交易对列表失败: {e}")
+            self._send_json({'success': True, 'data': []})
 
-@app.route('/api/dashboard', methods=['GET'])
-def get_dashboard():
-    """获取仪表盘数据（供前端使用）"""
-    global _exchange, _risk_manager, _order_executor, _strategy_manager, _initialized
-    if not _initialized:
-        return jsonify({'error': '引擎未初始化'}), 503
-    try:
-        balance_data = _exchange.get_balance() if _exchange else {}
-        positions = _exchange.get_positions() if _exchange else []
-        risk_status = _risk_manager.get_status() if _risk_manager else {}
-        executor_status = _order_executor.get_status() if _order_executor else {'auto_trading': False}
+    @require_auth
+    def _handle_markets_search(self, params):
+        """搜索交易对"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            import config
+            q = params.get('q', '').upper().strip()
+            quote = params.get('quote', 'USDT')
+            active_only = params.get('active_only', 'true').lower() == 'true'
+            exchange_name = params.get('exchange', '')
+            
+            if not q:
+                self._send_json({'success': False, 'error': '请提供搜索关键词'}, 400)
+                return
+            
+            # 获取交易所客户端
+            exchange = _exchange
+            if exchange_name and _session_manager:
+                session = _session_manager.get_session(exchange_name)
+                if session and hasattr(session, 'exchange_client'):
+                    exchange = session.exchange_client
+            
+            if not exchange:
+                self._send_json({'success': True, 'data': []})
+                return
+            
+            # 从配置获取交易对列表并过滤
+            symbols = getattr(config, 'SYMBOLS', [])
+            markets = []
+            for symbol in symbols:
+                if quote and not symbol.endswith(f'/{quote}') and not symbol.endswith(f'-{quote}'):
+                    continue
+                if q in symbol.upper():
+                    markets.append({
+                        'symbol': symbol,
+                        'base': symbol.split('/')[0].split('-')[0],
+                        'quote': quote,
+                        'active': True,
+                    })
+            
+            self._send_json({'success': True, 'data': markets})
+        except Exception as e:
+            logger.error(f"[API] 搜索交易对失败: {e}")
+            self._send_json({'success': True, 'data': []})
 
-        balance = balance_data.get('total_usdt', 0) if isinstance(balance_data, dict) else 0
-        total_unrealized = sum(p.get('unrealized_pnl', 0) for p in positions)
-        daily_pnl = risk_status.get('daily_pnl', 0) if risk_status else 0
+    @require_auth
+    def _handle_market_price(self, params):
+        """获取指定交易对当前价格"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            symbol = params.get('symbol', 'BTC/USDT')
+            exchange_name = params.get('exchange', '')
+            
+            # 获取交易所客户端
+            exchange = _exchange
+            if exchange_name and _session_manager:
+                session = _session_manager.get_session(exchange_name)
+                if session and hasattr(session, 'exchange_client'):
+                    exchange = session.exchange_client
+            
+            if not exchange:
+                self._send_json({'success': False, 'error': '交易所未连接'}, 503)
+                return
+            
+            ticker = exchange.get_ticker(symbol)
+            if ticker:
+                self._send_json({
+                    'success': True,
+                    'data': {
+                        'symbol': symbol,
+                        'last': float(ticker.get('last', 0)),
+                        'bid': float(ticker.get('bid', ticker.get('last', 0))),
+                        'ask': float(ticker.get('ask', ticker.get('last', 0))),
+                        'change': float(ticker.get('change', 0)),
+                        'changePercent': float(ticker.get('percentage', 0)),
+                        'high': float(ticker.get('high', 0)),
+                        'low': float(ticker.get('low', 0)),
+                        'volume': float(ticker.get('volume', 0)),
+                    }
+                })
+            else:
+                self._send_json({'success': False, 'error': f'获取 {symbol} 价格失败'}, 500)
+        except Exception as e:
+            logger.error(f"[API] 获取交易对价格失败: {e}")
+            self._send_json({'success': False, 'error': str(e)}, 500)
 
-        if risk_status:
-            risk_status['current_positions_count'] = len(positions)
+    @require_auth
+    def _handle_connection_status(self):
+        """处理连接状态查询"""
+        status = _exchange.get_connection_status() if _exchange else {'connected': False}
+        self._send_json({'success': True, 'data': status})
 
-        return jsonify({
-            'balance': balance,
-            'unrealized_pnl': round(total_unrealized, 2),
-            'daily_pnl': daily_pnl,
-            'positions': positions,
-            'auto_trading': executor_status.get('auto_trading', False) if executor_status else False,
-            'risk': risk_status or {},
-            'timestamp': time.time()
-        })
-    except Exception as e:
-        logger.error(f"获取仪表盘数据失败: {e}")
-        return jsonify({'error': str(e)}), 500
+    @require_auth
+    def _handle_signals(self, params):
+        """处理信号查询"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
 
+        try:
+            limit = int(params.get('limit', 50))
+            offset = int(params.get('offset', 0))
+            signals = _strategy_manager.get_signals(limit=limit) if _strategy_manager else []
+            self._send_json({
+                'signals': signals,
+                'total': len(signals),
+                'limit': limit,
+                'offset': offset
+            })
+        except Exception as e:
+            logger.error(f"[API] 获取信号失败: {e}")
+            self._send_json({'error': str(e)}, 500)
 
-# ==================== 设置管理 API ====================
+    @require_auth
+    def _handle_trades(self, params):
+        """处理交易记录查询"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
 
-@app.route('/api/settings', methods=['GET'])
-def get_settings():
-    """获取系统设置"""
-    try:
-        settings = {
-            'api_key': os.getenv('BINANCE_API_KEY', ''),
-            'api_secret': '***已设置***' if os.getenv('BINANCE_SECRET_KEY') else '',
-            'telegram_token': '***已设置***' if os.getenv('TELEGRAM_BOT_TOKEN') else '',
-            'telegram_chat_id': os.getenv('TELEGRAM_CHAT_ID', ''),
-            'max_position_usdt': int(os.getenv('MAX_POSITION_USDT', 50)),
-            'max_daily_loss_usdt': int(os.getenv('MAX_DAILY_LOSS_USDT', 50)),
-            'default_leverage': int(os.getenv('DEFAULT_LEVERAGE', 3)),
-            'max_positions_count': int(os.getenv('MAX_POSITIONS_COUNT', 1)),
-            'stop_loss_percent': float(os.getenv('STOP_LOSS_PERCENT', 2)),
-            'take_profit_percent': float(os.getenv('TAKE_PROFIT_PERCENT', 4)),
-            'trailing_stop_percent': float(os.getenv('TRAILING_STOP_PERCENT', 1.0)),
-            'email_enabled': os.getenv('EMAIL_ENABLED', 'false').lower() == 'true',
-            'email_host': os.getenv('EMAIL_HOST', ''),
-            'email_port': int(os.getenv('EMAIL_PORT', 587)),
-            'email_user': os.getenv('EMAIL_USER', ''),
-            'email_to': os.getenv('EMAIL_TO', ''),
-            'proxy_url': os.getenv('PROXY_URL', ''),
-        }
-        return jsonify({'success': True, 'data': settings})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        try:
+            limit = int(params.get('limit', 50))
+            offset = int(params.get('offset', 0))
+            trades = _order_executor.get_recent_trades(limit=limit) if _order_executor else []
+            self._send_json({
+                'trades': trades,
+                'total': len(trades),
+                'limit': limit,
+                'offset': offset
+            })
+        except Exception as e:
+            logger.error(f"[API] 获取交易记录失败: {e}")
+            self._send_json({'error': str(e)}, 500)
 
+    @require_auth
+    def _handle_signal_logs(self, params):
+        """处理信号日志查询"""
+        try:
+            limit = int(params.get('limit', 50))
+            # 读取信号日志文件
+            log_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'trade_signals.json')
+            logs = []
+            if os.path.exists(log_file):
+                with open(log_file, 'r', encoding='utf-8') as f:
+                    for line in f:
+                        line = line.strip()
+                        if line:
+                            try:
+                                logs.append(json.loads(line))
+                            except json.JSONDecodeError:
+                                continue
+            # 返回最新的N条
+            logs = logs[-limit:]
+            self._send_json({'logs': logs, 'total': len(logs)})
+        except Exception as e:
+            logger.error(f"[API] 获取信号日志失败: {e}")
+            self._send_json({'logs': [], 'total': 0})
 
-@app.route('/api/settings', methods=['POST'])
-def update_settings():
-    """更新系统设置"""
-    try:
-        data = request.get_json()
-        if not data:
-            return jsonify({'success': False, 'error': '缺少参数'})
+    @require_auth
+    def _handle_status(self):
+        """处理状态查询"""
+        self._send_json(engine_state)
 
-        # 更新环境变量（运行时生效）
-        for key, env_name in [
-            ('max_position_usdt', 'MAX_POSITION_USDT'),
-            ('max_daily_loss_usdt', 'MAX_DAILY_LOSS_USDT'),
-            ('default_leverage', 'DEFAULT_LEVERAGE'),
-            ('max_positions_count', 'MAX_POSITIONS_COUNT'),
-            ('stop_loss_percent', 'STOP_LOSS_PERCENT'),
-            ('take_profit_percent', 'TAKE_PROFIT_PERCENT'),
-            ('trailing_stop_percent', 'TRAILING_STOP_PERCENT'),
-            ('email_enabled', 'EMAIL_ENABLED'),
-            ('email_host', 'EMAIL_HOST'),
-            ('email_port', 'EMAIL_PORT'),
-            ('email_user', 'EMAIL_USER'),
-            ('email_to', 'EMAIL_TO'),
-            ('proxy_url', 'PROXY_URL'),
-        ]:
-            if key in data:
-                os.environ[env_name] = str(data[key])
+    @require_auth
+    def _handle_trade(self, data):
+        """处理交易请求"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
 
-        # 更新API密钥（需要重新初始化交易所）
-        if data.get('api_key'):
-            os.environ['BINANCE_API_KEY'] = data['api_key']
-        if data.get('api_secret'):
-            os.environ['BINANCE_SECRET_KEY'] = data['api_secret']
-        if data.get('telegram_token'):
-            os.environ['TELEGRAM_BOT_TOKEN'] = data['telegram_token']
-        if data.get('telegram_chat_id'):
-            os.environ['TELEGRAM_CHAT_ID'] = data['telegram_chat_id']
+        try:
+            symbol = data.get('symbol')
+            side = data.get('side')
+            quantity = data.get('quantity')
+            order_type = data.get('type', 'market')
 
-        logger.info("[API] ✅ 设置已更新")
-        return jsonify({'success': True, 'message': '设置已更新（部分设置需重启后完全生效）'})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+            if not all([symbol, side, quantity]):
+                self._send_json({'error': 'Missing required fields: symbol, side, quantity'}, 400)
+                return
 
+            result = _order_executor.execute_order(
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                order_type=order_type
+            )
+            self._send_json({'result': result})
+        except Exception as e:
+            logger.error(f"[API] 执行交易失败: {e}")
+            self._send_json({'error': str(e)}, 500)
 
-# ==================== 主入口 ====================
+    @require_auth
+    def _handle_start_strategy(self, data):
+        """处理启动策略请求"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+
+        try:
+            strategy_name = data.get('strategy', 'default')
+            result = _strategy_manager.start_strategy(strategy_name) if _strategy_manager else False
+            if result:
+                engine_state['strategy_running'] = True
+                self._send_json({'status': 'started', 'strategy': strategy_name})
+            else:
+                self._send_json({'error': 'Failed to start strategy'}, 500)
+        except Exception as e:
+            logger.error(f"[API] 启动策略失败: {e}")
+            self._send_json({'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_stop_strategy(self):
+        """处理停止策略请求"""
+        try:
+            if _strategy_manager:
+                _strategy_manager.stop_strategy()
+            engine_state['strategy_running'] = False
+            self._send_json({'status': 'stopped'})
+        except Exception as e:
+            logger.error(f"[API] 停止策略失败: {e}")
+            self._send_json({'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_start_auto_trading(self):
+        """处理启动自动交易请求"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+
+        try:
+            engine_state['auto_trading'] = True
+            if _order_executor:
+                _order_executor.enable_auto_trading()
+            self._send_json({'status': 'auto_trading_started'})
+        except Exception as e:
+            logger.error(f"[API] 启动自动交易失败: {e}")
+            self._send_json({'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_stop_auto_trading(self):
+        """处理停止自动交易请求"""
+        try:
+            engine_state['auto_trading'] = False
+            if _order_executor:
+                _order_executor.disable_auto_trading()
+            self._send_json({'status': 'auto_trading_stopped'})
+        except Exception as e:
+            logger.error(f"[API] 停止自动交易失败: {e}")
+            self._send_json({'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_risk_metrics(self):
+        """获取风控指标"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            metrics = _risk_manager.get_status() if _risk_manager else {}
+            self._send_json({'success': True, 'data': metrics})
+        except Exception as e:
+            logger.error(f"[API] 获取风控指标失败: {e}")
+            self._send_json({'success': True, 'data': {}})
+
+    @require_auth
+    def _handle_analytics_pnl(self):
+        """获取盈亏曲线数据"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            # 从交易记录计算盈亏曲线
+            trades = _order_executor.get_recent_trades(limit=1000) if _order_executor else []
+            pnl_data = []
+            cumulative_pnl = 0.0
+            for t in trades:
+                pnl = t.get('pnl', 0) or 0
+                cumulative_pnl += pnl
+                pnl_data.append({
+                    'time': t.get('time', datetime.now(timezone.utc).isoformat()),
+                    'pnl': pnl,
+                    'cumulative_pnl': cumulative_pnl
+                })
+            self._send_json({'success': True, 'data': pnl_data})
+        except Exception as e:
+            logger.error(f"[API] 获取盈亏曲线失败: {e}")
+            self._send_json({'success': True, 'data': []})
+
+    @require_auth
+    def _handle_analytics_stats(self):
+        """获取交易统计"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            trades = _order_executor.get_recent_trades(limit=1000) if _order_executor else []
+            total_trades = len(trades)
+            winning_trades = sum(1 for t in trades if t.get('pnl', 0) > 0)
+            losing_trades = sum(1 for t in trades if t.get('pnl', 0) < 0)
+            total_pnl = sum(t.get('pnl', 0) or 0 for t in trades)
+            stats = {
+                'total_trades': total_trades,
+                'winning_trades': winning_trades,
+                'losing_trades': losing_trades,
+                'win_rate': (winning_trades / total_trades * 100) if total_trades > 0 else 0,
+                'total_pnl': total_pnl,
+                'avg_pnl': total_pnl / total_trades if total_trades > 0 else 0
+            }
+            self._send_json({'success': True, 'data': stats})
+        except Exception as e:
+            logger.error(f"[API] 获取交易统计失败: {e}")
+            self._send_json({'success': True, 'data': {}})
+
+    @require_auth
+    def _handle_strategy_config(self):
+        """获取策略配置"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            config = _strategy_manager.get_config() if _strategy_manager else {}
+            self._send_json({'success': True, 'data': config})
+        except Exception as e:
+            logger.error(f"[API] 获取策略配置失败: {e}")
+            self._send_json({'success': True, 'data': {}})
+
+    @require_auth
+    def _handle_strategy_config_detail(self):
+        """获取策略详细配置（含状态信息）"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            config = _strategy_manager.get_config() if _strategy_manager else {}
+            detail = {
+                'config': config,
+                'status': {
+                    'strategy_running': engine_state.get('strategy_running', False),
+                    'auto_trading': engine_state.get('auto_trading', False),
+                    'exchange_connected': engine_state.get('exchange_connected', False)
+                }
+            }
+            self._send_json({'success': True, 'data': detail})
+        except Exception as e:
+            logger.error(f"[API] 获取策略详细配置失败: {e}")
+            self._send_json({'success': True, 'data': {}})
+
+    @require_auth
+    def _handle_emergency_stop(self):
+        """紧急停止"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            # 停止自动交易
+            engine_state['auto_trading'] = False
+            engine_state['strategy_running'] = False
+            if _order_executor:
+                _order_executor.disable_auto_trading()
+                _order_executor.close_all_positions()
+            if _strategy_manager:
+                _strategy_manager.stop_strategy()
+            if _notifier:
+                _notifier.send_alert('紧急停止', '系统已执行紧急停止操作')
+            self._send_json({'status': 'emergency_stopped', 'message': '紧急停止已执行'})
+        except Exception as e:
+            logger.error(f"[API] 紧急停止失败: {e}")
+            self._send_json({'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_trading_orders(self, params):
+        """获取当前挂单列表"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            orders = _order_executor.get_open_orders() if _order_executor else []
+            self._send_json({'success': True, 'data': orders})
+        except Exception as e:
+            logger.error(f"[API] 获取挂单列表失败: {e}")
+            self._send_json({'success': True, 'data': []})
+
+    @require_auth
+    def _handle_trading_order(self, data):
+        """手动下单"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            symbol = data.get('symbol')
+            side = data.get('side')
+            quantity = data.get('quantity')
+            order_type = data.get('type', 'market')
+            price = data.get('price', 0)
+            if not all([symbol, side, quantity]):
+                self._send_json({'error': 'Missing required fields: symbol, side, quantity'}, 400)
+                return
+            result = _order_executor.execute_order(
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                order_type=order_type,
+                price=price
+            ) if _order_executor else None
+            if result:
+                self._send_json({'success': True, 'data': result})
+            else:
+                self._send_json({'success': False, 'error': '下单失败'}, 500)
+        except Exception as e:
+            logger.error(f"[API] 手动下单失败: {e}")
+            self._send_json({'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_trading_cancel(self, order_id):
+        """取消订单"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            if not order_id:
+                self._send_json({'error': 'Missing order_id'}, 400)
+                return
+            result = _order_executor.cancel_order(order_id) if _order_executor else None
+            if result:
+                self._send_json({'success': True, 'data': result})
+            else:
+                self._send_json({'success': False, 'error': '取消失败'}, 500)
+        except Exception as e:
+            logger.error(f"[API] 取消订单失败: {e}")
+            self._send_json({'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_strategy_config_update(self, data):
+        """更新策略配置"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            result = _strategy_manager.update_config(data) if _strategy_manager else False
+            if result:
+                self._send_json({'success': True, 'message': '策略配置已更新'})
+            else:
+                self._send_json({'success': False, 'error': '更新策略配置失败'}, 500)
+        except Exception as e:
+            logger.error(f"[API] 更新策略配置失败: {e}")
+            self._send_json({'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_paper_trading_enable(self):
+        """启用模拟盘模式"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            result = _strategy_manager.set_paper_trading(True) if _strategy_manager else False
+            if result:
+                self._send_json({'success': True, 'message': '模拟盘模式已启用'})
+            else:
+                self._send_json({'success': False, 'error': '启用模拟盘模式失败'}, 500)
+        except Exception as e:
+            logger.error(f"[API] 启用模拟盘失败: {e}")
+            self._send_json({'success': False, 'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_paper_trading_disable(self):
+        """禁用模拟盘模式"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            result = _strategy_manager.set_paper_trading(False) if _strategy_manager else False
+            if result:
+                self._send_json({'success': True, 'message': '模拟盘模式已禁用，恢复实盘模式'})
+            else:
+                self._send_json({'success': False, 'error': '禁用模拟盘模式失败'}, 500)
+        except Exception as e:
+            logger.error(f"[API] 禁用模拟盘失败: {e}")
+            self._send_json({'success': False, 'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_paper_trading_status(self):
+        """获取模拟盘状态"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            status = _strategy_manager.get_paper_trading_status() if _strategy_manager else {'enabled': False}
+            self._send_json({'success': True, 'data': status})
+        except Exception as e:
+            logger.error(f"[API] 获取模拟盘状态失败: {e}")
+            self._send_json({'success': True, 'data': {'enabled': False}})
+
+    @require_auth
+    def _handle_backtest(self, params):
+        """运行回测"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            from trading_core.backtest_engine import run_backtest
+            
+            symbol = params.get('symbol', 'BTC/USDT')
+            timeframe = params.get('timeframe', '1h')
+            days = int(params.get('days', 30))
+            initial_balance = float(params.get('initial_balance', 1000))
+            stop_loss_pct = float(params.get('stop_loss_pct', 0.02))
+            take_profit_pct = float(params.get('take_profit_pct', 0.04))
+            start_date = params.get('start_date', '')
+            end_date = params.get('end_date', '')
+            
+            result = run_backtest(
+                symbol=symbol,
+                timeframe=timeframe,
+                days=days,
+                initial_balance=initial_balance,
+                stop_loss_pct=stop_loss_pct,
+                take_profit_pct=take_profit_pct,
+                start_date=start_date or None,
+                end_date=end_date or None
+            )
+            self._send_json({'success': True, 'data': result})
+        except Exception as e:
+            logger.error(f"[API] 回测执行失败: {e}")
+            self._send_json({'success': False, 'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_backtest_multi(self, params):
+        """运行多策略对比回测"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            from trading_core.backtest_engine import run_multi_strategy_backtest
+            
+            symbols = params.get('symbols', 'BTC/USDT,ETH/USDT').split(',')
+            timeframes = params.get('timeframes', '1h,4h').split(',')
+            days = int(params.get('days', 30))
+            initial_balance = float(params.get('initial_balance', 1000))
+            
+            result = run_multi_strategy_backtest(
+                symbols=symbols,
+                timeframes=timeframes,
+                days=days,
+                initial_balance=initial_balance
+            )
+            self._send_json({'success': True, 'data': result})
+        except Exception as e:
+            logger.error(f"[API] 多策略回测失败: {e}")
+            self._send_json({'success': False, 'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_backtest_grid(self, params):
+        """网格搜索参数优化 - 遍历MA周期、止损/止盈比例组合，找出最佳参数"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            from trading_core.backtest_engine import run_grid_search
+            
+            symbol = params.get('symbol', 'BTC/USDT')
+            timeframe = params.get('timeframe', '1h')
+            days = int(params.get('days', 30))
+            initial_balance = float(params.get('initial_balance', 1000))
+            position_size_pct = float(params.get('position_size_pct', 0.1))
+            start_date = params.get('start_date', '')
+            end_date = params.get('end_date', '')
+            
+            result = run_grid_search(
+                symbol=symbol,
+                timeframe=timeframe,
+                days=days,
+                initial_balance=initial_balance,
+                position_size_pct=position_size_pct,
+                start_date=start_date or None,
+                end_date=end_date or None
+            )
+            self._send_json({'success': True, 'data': result})
+        except Exception as e:
+            logger.error(f"[API] 网格搜索失败: {e}")
+            self._send_json({'success': False, 'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_backtest_monte(self, params):
+        """蒙特卡洛模拟 - 评估策略稳健性"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            from trading_core.backtest_engine import run_monte_carlo_simulation
+            
+            symbol = params.get('symbol', 'BTC/USDT')
+            timeframe = params.get('timeframe', '1h')
+            days = int(params.get('days', 30))
+            initial_balance = float(params.get('initial_balance', 1000))
+            stop_loss_pct = float(params.get('stop_loss_pct', 0.02))
+            take_profit_pct = float(params.get('take_profit_pct', 0.04))
+            position_size_pct = float(params.get('position_size_pct', 0.1))
+            simulations = int(params.get('simulations', 1000))
+            start_date = params.get('start_date', '')
+            end_date = params.get('end_date', '')
+            
+            result = run_monte_carlo_simulation(
+                symbol=symbol,
+                timeframe=timeframe,
+                days=days,
+                initial_balance=initial_balance,
+                stop_loss_pct=stop_loss_pct,
+                take_profit_pct=take_profit_pct,
+                position_size_pct=position_size_pct,
+                simulations=simulations,
+                start_date=start_date or None,
+                end_date=end_date or None
+            )
+            self._send_json({'success': True, 'data': result})
+        except Exception as e:
+            logger.error(f"[API] 蒙特卡洛模拟失败: {e}")
+            self._send_json({'success': False, 'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_backtest_equity(self, params):
+        """获取回测资金曲线数据 - 从最近一次回测结果中提取权益曲线"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            from trading_core.backtest_engine import run_backtest
+            
+            symbol = params.get('symbol', 'BTC/USDT')
+            timeframe = params.get('timeframe', '1h')
+            days = int(params.get('days', 30))
+            initial_balance = float(params.get('initial_balance', 1000))
+            stop_loss_pct = float(params.get('stop_loss_pct', 0.02))
+            take_profit_pct = float(params.get('take_profit_pct', 0.04))
+            start_date = params.get('start_date', '')
+            end_date = params.get('end_date', '')
+            
+            result = run_backtest(
+                symbol=symbol,
+                timeframe=timeframe,
+                days=days,
+                initial_balance=initial_balance,
+                stop_loss_pct=stop_loss_pct,
+                take_profit_pct=take_profit_pct,
+                start_date=start_date or None,
+                end_date=end_date or None
+            )
+            
+            if result.get('success'):
+                # 提取 equity_curve 并附加 summary 信息
+                data = {
+                    'equity_curve': result.get('equity_curve', []),
+                    'summary': result.get('summary', {}),
+                    'symbol': symbol,
+                    'timeframe': timeframe,
+                }
+                self._send_json({'success': True, 'data': data})
+            else:
+                self._send_json({'success': False, 'error': result.get('error', '回测失败')}, 500)
+        except Exception as e:
+            logger.error(f"[API] 获取资金曲线失败: {e}")
+            self._send_json({'success': False, 'error': str(e)}, 500)
+
+    @require_auth
+    def _handle_strategies(self, params):
+        """获取策略列表（映射到 /api/strategy/config 的响应）"""
+        if not engine_state['initialized']:
+            self._send_json({'error': 'Engine not initialized'}, 503)
+            return
+        try:
+            config = _strategy_manager.get_config() if _strategy_manager else {}
+            # 返回与 api/strategy/config 相同的格式，兼容前端
+            self._send_json({'success': True, 'data': config})
+        except Exception as e:
+            logger.error(f"[API] 获取策略列表失败: {e}")
+            self._send_json({'success': True, 'data': {}})
+
+    @require_auth
+    def _handle_settings(self):
+        """获取系统设置（从本地配置读取）"""
+        try:
+            import config
+            settings = {
+                'exchange': {
+                    'proxy_url': config.PROXY_URL,
+                    'exchange_types': config.EXCHANGE_TYPES,
+                },
+                'trading': {
+                    'max_position_usdt': config.MAX_POSITION_USDT,
+                    'max_daily_loss_usdt': config.MAX_DAILY_LOSS_USDT,
+                    'default_leverage': config.DEFAULT_LEVERAGE,
+                    'stop_loss_percent': config.STOP_LOSS_PERCENT,
+                    'take_profit_percent': config.TAKE_PROFIT_PERCENT,
+                    'max_positions_count': config.MAX_POSITIONS_COUNT,
+                },
+                'strategy': {
+                    'default_strategy': config.DEFAULT_STRATEGY,
+                    'use_consensus': config.USE_CONSENSUS_STRATEGY,
+                    'strategies_enabled': config.STRATEGIES_ENABLED,
+                },
+                'ai': {
+                    'deepseek_model': config.DEEPSEEK_MODEL,
+                    'deepseek_base_url': config.DEEPSEEK_BASE_URL,
+                },
+            }
+            self._send_json({'success': True, 'data': settings})
+        except Exception as e:
+            logger.error(f"[API] 获取设置失败: {e}")
+            self._send_json({'success': False, 'error': str(e)}, 500)
+
 
 def start_background_tasks():
     """启动后台任务"""
-    # 数据清理（启动时立即执行一次）
-    try:
-        from data_cleanup import get_data_cleanup
-        cleanup = get_data_cleanup()
-        logger.info("[CoreEngine] 执行启动时数据清理...")
-        cleanup.cleanup_old_data()
-        # 启动定时清理
-        cleanup.start_auto_cleanup()
-        logger.info("[CoreEngine] 数据清理守护线程已启动")
-    except Exception as e:
-        logger.warning(f"[CoreEngine] 数据清理启动失败（非关键）: {e}")
+    global _cleanup
 
-    # 状态广播线程（每5秒）
-    def broadcast_status():
-        while True:
-            try:
-                time.sleep(5)
-            except Exception:
-                time.sleep(5)
+    logger.info("[CoreEngine] 启动后台任务...")
 
-    t = threading.Thread(target=broadcast_status, daemon=True)
-    t.start()
-    logger.info("[CoreEngine] 后台状态广播线程已启动")
+    # 启动数据清理
+    if _cleanup:
+        logger.info("[CoreEngine] 启动数据清理任务...")
+        _cleanup.start_auto_cleanup()
+        # 执行一次立即清理
+        try:
+            _cleanup.cleanup_old_data()
+        except Exception as e:
+            logger.error(f"[CoreEngine] 数据清理失败: {e}")
+
+    # 启动心跳监控
+    logger.info("[CoreEngine] 启动心跳监控线程...")
+    heartbeat_thread = threading.Thread(target=heartbeat_monitor, daemon=True)
+    heartbeat_thread.start()
+
+    # 启动状态广播
+    logger.info("[CoreEngine] 启动后台状态广播线程...")
+    broadcast_thread = threading.Thread(target=status_broadcast, daemon=True)
+    broadcast_thread.start()
+
+    logger.info("[CoreEngine] 所有后台任务已启动")
+
+
+def heartbeat_monitor():
+    """心跳监控线程（增加频率稳定性和重连保护，支持多交易所）"""
+    consecutive_failures = 0
+    while True:
+        try:
+            # 使用会话管理器获取多交易所连接状态
+            if _session_manager:
+                summary = _session_manager.get_connection_summary()
+                # 只要有一个交易所连接即认为成功
+                any_connected = any(summary.values())
+                engine_state['exchange_connected'] = any_connected
+                
+                # 记录各交易所连接状态
+                for ex_type, connected in summary.items():
+                    if not connected:
+                        logger.debug(f"[CoreEngine] {ex_type} 连接断开")
+                
+                if not any_connected:
+                    consecutive_failures += 1
+                    if consecutive_failures >= 3:
+                        logger.warning("[CoreEngine] 所有交易所连接持续断开，会话管理器将自动恢复")
+                        consecutive_failures = 0
+                else:
+                    consecutive_failures = 0
+            elif _exchange:
+                connected = _exchange.is_connected()
+                engine_state['exchange_connected'] = connected
+                if not connected:
+                    consecutive_failures += 1
+                    if consecutive_failures >= 3:
+                        logger.warning("[CoreEngine] 交易所连接持续断开，尝试重连...")
+                        _exchange._reconnect()
+                        consecutive_failures = 0
+                else:
+                    consecutive_failures = 0
+        except Exception as e:
+            logger.error(f"[CoreEngine] 心跳监控异常: {e}")
+        time.sleep(10)
+
+
+def status_broadcast():
+    """状态广播线程（支持多交易所）"""
+    while True:
+        try:
+            # 更新状态 - 优先使用会话管理器
+            if _session_manager:
+                summary = _session_manager.get_connection_summary()
+                engine_state['exchange_connected'] = any(summary.values())
+                engine_state['exchange_summary'] = summary
+            elif _exchange:
+                engine_state['exchange_connected'] = _exchange.is_connected()
+        except Exception as e:
+            logger.error(f"[CoreEngine] 状态广播异常: {e}")
+        time.sleep(5)
 
 
 def main():
-    """主入口"""
-    import argparse
-
-    parser = argparse.ArgumentParser(description='核心引擎服务')
+    """主函数"""
+    parser = argparse.ArgumentParser(description='Core Engine Service')
     parser.add_argument('--host', default='127.0.0.1', help='监听地址')
-    parser.add_argument('--port', type=int, default=5001, help='监听端口')
+    parser.add_argument('--port', type=int, default=6001, help='监听端口')
     parser.add_argument('--debug', action='store_true', help='调试模式')
     args = parser.parse_args()
 
     logger.info("=" * 60)
-    logger.info("🚀 核心引擎服务启动中...")
-    logger.info(f"📡 监听地址: {args.host}:{args.port}")
+    logger.info(f"[CoreEngine] 核心引擎启动中...")
+    logger.info(f"[CoreEngine] 监听地址: {args.host}:{args.port}")
     logger.info("=" * 60)
 
     # 初始化组件
+    logger.info("[CoreEngine] 正在初始化核心组件...")
     if not initialize_components():
-        logger.warning("⚠️ 核心组件初始化失败，引擎将以降级模式运行")
+        logger.warning("[CoreEngine] 组件初始化失败，将以降级模式运行")
+
+    # 启动会话管理器（自动交易）
+    if _session_manager:
+        logger.info("[CoreEngine] 启动所有交易所会话...")
+        start_results = _session_manager.start_all()
+        logger.info(f"[CoreEngine] 会话启动结果: {start_results}")
+        # 更新引擎状态
+        if any(start_results.values()):
+            okx_session = _session_manager.get_session('okx')
+            if okx_session:
+                session_status = okx_session.get_status()
+                engine_state['strategy_running'] = session_status.get('strategy_running', False)
+                engine_state['auto_trading'] = session_status.get('auto_trading', False)
 
     # 启动后台任务
+    logger.info("[CoreEngine] 执行运行时初始化...")
     start_background_tasks()
 
-    # 启动HTTP服务
-    logger.info(f"✅ 核心引擎服务已启动: http://{args.host}:{args.port}")
-    app.run(host=args.host, port=args.port, debug=args.debug, threaded=True)
+    # 启动HTTP服务器
+    logger.info(f"[CoreEngine] 核心引擎服务已启动: http://{args.host}:{args.port}")
+    server = HTTPServer((args.host, args.port), APIHandler)
+    logger.info(f"[CoreEngine] 服务器已就绪，等待请求...")
+
+    if args.debug:
+        logger.info("[CoreEngine] 调试模式已启用")
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        logger.info("[CoreEngine] 收到关闭信号，正在停止服务...")
+        server.shutdown()
+        logger.info("[CoreEngine] 服务已停止")
 
 
 if __name__ == '__main__':
